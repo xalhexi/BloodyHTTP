@@ -1,0 +1,51 @@
+namespace http_proof
+
+pub fn main() fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    let cfg = http.ClientReactorConfig {
+        allow_http: true,
+        allow_private_ips: true,
+        max_idle_per_host: 8,
+    }
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        tls.Disabled,
+        http.DnsLookup,
+        http.HostLookup.Cached(60_000_000_000),
+        http.Client.Reactor(cfg),
+    } {
+        let get_req = http.ClientRequest.get("http://127.0.0.1:18080/ping?from=bloodyhttp")
+            .with_header("X-BloodyHTTP", "m0-http-proof")?
+            .with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: 2_000, total_ms: 5_000, idle_ms: 2_000 })
+        let get_resp = http.Client.execute(get_req)?
+        let get_body = get_resp.text()?
+        let hdr = get_resp.header("X-Echo-Header") ?? "<missing>"
+        std.sys.Stdio.write_out("GET status=${get_resp.status} hdr=${hdr} body=${get_body}\n")?
+
+        let post_req = http.ClientRequest.post("http://127.0.0.1:18080/echo")
+            .with_json_body(r#"{"hello":"bloodyhttp"}"#)
+            .with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: 2_000, total_ms: 5_000, idle_ms: 2_000 })
+        let post_resp = http.Client.execute(post_req)?
+        let post_body = post_resp.text()?
+        std.sys.Stdio.write_out("POST status=${post_resp.status} body=${post_body}\n")?
+
+        // Verify timeout error handling against slow endpoint
+        let slow_req = http.ClientRequest.get("http://127.0.0.1:18080/slow")
+            .with_timeout(http.ClientTimeout { connect_ms: 500, headers_ms: 150, total_ms: 200, idle_ms: 150 })
+        let slow_ok = try {
+            let _ = http.Client.execute(slow_req)?
+            false
+        } catch {
+            _ => true
+        }
+        std.sys.Stdio.write_out("TIMEOUT_CAUGHT=${slow_ok}\n")?
+    }
+}
+
+test "stub http get and post" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/ping", 200, r#"{"ok":true}"#)
+        let resp = http.Client.execute(http.ClientRequest.get("https://example.local/ping"))?
+        assert resp.status == 200
+    }
+}

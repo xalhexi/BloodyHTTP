@@ -13,3 +13,12 @@
   - Configured OpenBot 10-minute interval routine with `bloodyhttp_loop_guard.sh` lockfile guard to prevent overlapping runs.
 - **Self-Rating (Baseline 0/100):**
   - Functional: 0/20 | Reliability: 0/15 | Security: 0/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 2/10 | Docs: 3/5 → **5/100** (initial scaffolding only; Milestone 0 prototypes next).
+
+## Cycle 1 — 2027-01-01 07:08 PHT (Milestone 0 Prototype A — HTTP)
+- **Implemented:** `prototypes/http_proof/` (`package.blood`, `package.lock`, `main.blood`) + `scripts/test_m0_http.sh` (local Python HTTP test server).
+- **Verified (`bloodw test` + release binary against local server):**
+  - `bloodw check .` → `ok: check`
+  - `bloodw test .` → `1 passed, 0 failed` (`http.Client.Stub`)
+  - `bloodw build http_proof.main --release` → `GET status=200 hdr=m0-http-proof body={"path": "/ping?from=bloodyhttp", "header": "m0-http-proof"}`, `POST status=201 body={"hello":"bloodyhttp"}`, `TIMEOUT_CAUGHT=true`.
+- **Self-Rating (Cycle 1):**
+  - Functional: 4/20 | Reliability: 3/15 | Security: 2/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 3/10 | Docs: 4/5 → **16/100** (HTTP client proof verified; HTTPS/TLS, WebSocket, persistence, and benchmarks next).
