@@ -113,6 +113,7 @@
   - `./scripts/bloodw check` → `ok: check`
   - `./scripts/bloodw test` → `ok listed=0 picked=25 executed=16 passed=25 failed=0 skipped=0 refused=0 cached=9`
   - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Security & QA Audit (`d14907d`):** `PASS` — clean `git diff --check`, deduplicated `contains_ascii_ci` helper, strict `ws://`/`wss://` scheme validation, no disabled cert checks or secrets, bounded `WsTabState` buffer, `25/25` unit tests re-verified.
 - **Phase 3 Exit:** Socket Lab core session manager and bounded timeline verified; advancing to **Phase 4 (`P4-01` — Workspace & Collections)**.
 - **Self-Rating (Cycle 9):**
   - Functional: 19/20 | Reliability: 15/15 | Security: 15/20 | Performance: 7/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **76/100**.

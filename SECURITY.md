@@ -10,3 +10,6 @@
 - Redact `Authorization`, `Cookie`, and `Set-Cookie` in logs and crash dumps.
 - Strip sensitive headers on cross-origin redirects (`http.Client` `strip_sensitive_cross_origin: true`).
 - Reject HTTPS→HTTP downgrades by default (`allow_https_downgrade: false`).
+
+## Audit Status
+- **Phase 3 (`P3-01`, `d14907d`):** `PASS` — `ws://`/`wss://` scheme validation enforced, no disabled TLS/cert flags in `src/`, no hardcoded secrets or credentials, `25/25` unit tests passing.
