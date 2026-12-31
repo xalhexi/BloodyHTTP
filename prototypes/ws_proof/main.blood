@@ -1,0 +1,95 @@
+namespace ws_proof
+
+fn flush_tx(fd: std.os.Fd, mut c: http.WsClient) needs { std.sys.Net } fails { std.sys.IoError } {
+    if c.has_tx() {
+        let n: u64 = 0u64
+        {
+            let view = c.tx_view()
+            n = view.len()
+            std.sys.Net.send(fd, view)?
+        }
+        c.consume_tx(n)
+    }
+}
+
+fn read_until_event(
+    fd: std.os.Fd,
+    mut c: http.WsClient,
+    mut events: Vec<http.WsEvent>,
+) needs { std.sys.Net } fails { std.sys.IoError, http.WsError } {
+    let buf = std.bytes.Bytes.new()
+    let rounds: u32 = 0u32
+    while events.len() == 0u64 && rounds < 32u32 {
+        rounds += 1u32
+        buf.clear()
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096u64)?
+        if n == 0u64 {
+            c.on_eof(mut events)
+            break
+        }
+        c.receive(buf.view_of(), mut events)?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.WsError } {
+    provide { std.sys.Host } {
+        let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f00_0001u32), 18081u16)
+        let nonce: [u8; 16] = [1u8,2u8,3u8,4u8,5u8,6u8,7u8,8u8,9u8,10u8,11u8,12u8,13u8,14u8,15u8,16u8]
+        let mask: [u8; 4] = [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+
+        // Session 1: connect, text echo, ping/pong, graceful close
+        let fd1 = std.sys.Net.connect(addr, Option.None)?
+        defer { std.sys.Net.close(move fd1) ?? () }
+        let c1 = http.WsClient.connect("127.0.0.1:18081", "/ws", nonce, [], Option.None, http.WsClientConfig {})?
+        flush_tx(fd1, mut c1)?
+
+        let ev_open: Vec<http.WsEvent> = []
+        read_until_event(fd1, mut c1, mut ev_open)?
+        let opened = ev_open.len() > 0u64 && (ev_open[0] is http.WsEvent.Opened { .. })
+
+        c1.send_text("hello-bloodyhttp-ws", mask)?
+        flush_tx(fd1, mut c1)?
+        let ev_txt: Vec<http.WsEvent> = []
+        read_until_event(fd1, mut c1, mut ev_txt)?
+        let echoed = ev_txt.len() > 0u64 && match ev_txt[0] {
+            http.WsEvent.Message(http.WsMessage.Text(text)) => text == "hello-bloodyhttp-ws",
+            _ => false,
+        }
+
+        let ping_bytes = std.bytes.of_str("hb1")
+        c1.send_ping(ping_bytes.view_of(), mask)?
+        flush_tx(fd1, mut c1)?
+        let ev_pong: Vec<http.WsEvent> = []
+        read_until_event(fd1, mut c1, mut ev_pong)?
+        let pong_ok = ev_pong.len() > 0u64 && match ev_pong[0] {
+            http.WsEvent.Pong(data) => data.view_of() == ping_bytes.view_of(),
+            _ => false,
+        }
+
+        c1.close(http.WsClose { code: 1000u16, reason: "done" }, mask)?
+        flush_tx(fd1, mut c1)?
+        let ev_close: Vec<http.WsEvent> = []
+        read_until_event(fd1, mut c1, mut ev_close)?
+        let closed_ok = ev_close.len() > 0u64
+
+        // Session 2: reconnect & detect abrupt server disconnect
+        let fd2 = std.sys.Net.connect(addr, Option.None)?
+        defer { std.sys.Net.close(move fd2) ?? () }
+        let c2 = http.WsClient.connect("127.0.0.1:18081", "/drop", nonce, [], Option.None, http.WsClientConfig {})?
+        flush_tx(fd2, mut c2)?
+        let ev_reconn: Vec<http.WsEvent> = []
+        read_until_event(fd2, mut c2, mut ev_reconn)?
+        let reconnected = ev_reconn.len() > 0u64 && (ev_reconn[0] is http.WsEvent.Opened { .. })
+
+        let ev_drop: Vec<http.WsEvent> = []
+        read_until_event(fd2, mut c2, mut ev_drop)?
+        let drop_detected = !(c2.phase() is http.WsPhase.Open)
+
+        std.sys.Stdio.write_out("WS_OPENED=${opened}\n")?
+        std.sys.Stdio.write_out("WS_ECHO=${echoed}\n")?
+        std.sys.Stdio.write_out("WS_PONG=${pong_ok}\n")?
+        std.sys.Stdio.write_out("WS_CLOSED=${closed_ok}\n")?
+        std.sys.Stdio.write_out("WS_RECONNECTED=${reconnected}\n")?
+        std.sys.Stdio.write_out("WS_DROP_DETECTED=${drop_detected}\n")?
+    }
+}

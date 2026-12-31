@@ -29,3 +29,9 @@
 - **Blocker Recorded (`tls.awslc`):** `tls.awslc` passed `bloodw pkg lock` and `bloodw check .`, but native link failed in this container because `clang` headers live in `/data/.local/clang-env/lib/clang/18/include/` (outside `/usr/lib/`). Documented in `docs/research/002-m0-tls-findings.md`.
 - **Self-Rating (Cycle 2):**
   - Functional: 7/20 | Reliability: 5/15 | Security: 6/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 3/10 | Docs: 4/5 → **25/100**.
+
+## Cycle 3 — 2027-01-01 07:19 PHT (Milestone 0 Prototype C — WebSocket)
+- **Implemented:** `prototypes/ws_proof/` (`package.blood`, `package.lock`, `main.blood`) + `scripts/test_m0_ws.sh` (local RFC 6455 WebSocket echo/ping/close/drop server).
+- **Verified:** `bloodw check .` + release build + `test_m0_ws.sh` passed all 6 assertions: `WS_OPENED=true`, `WS_ECHO=true`, `WS_PONG=true`, `WS_CLOSED=true`, `WS_RECONNECTED=true`, `WS_DROP_DETECTED=true`.
+- **Self-Rating (Cycle 3):**
+  - Functional: 10/20 | Reliability: 7/15 | Security: 6/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 4/10 | Docs: 4/5 → **31/100**.
