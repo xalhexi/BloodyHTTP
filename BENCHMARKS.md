@@ -11,5 +11,14 @@
 | Linux installer size | ≤ 50 MB | — |
 | Idle CPU | ~0% | — |
 
-## Measured Results
-*No prototypes measured yet. Milestone 0 (`M0-07`) will record the first baseline.*
+## Milestone 0 Baseline Measurements (2027-01-01, Blood `v0.0.29` `--release`, Linux x86-64)
+Measured via `scripts/bench_m0.sh` on headless Linux x86-64 container:
+
+| Binary | Size | Median Wall Time (5 runs) | Median Peak RSS (5 runs) | Notes |
+|---|---:|---:|---:|---|
+| `target/http_proof` | 992 KB | — | — | `pkg/http` Reactor + `tls.Disabled` |
+| `target/tls_proof` | 1.8 MB | — | — | `pkg/http` + `pkg/tls` (`tls.Unaudited`) |
+| `target/ws_proof` | 984 KB | — | — | `pkg/http` `WsClient` + `std.sys.Net` |
+| `target/persist_proof` | 1.1 MB | 21.22 ms | 6,656 KB (6.5 MB) | `pkg/bsqlite` + `pkg/toml` standalone |
+
+*Note: These are headless CLI prototype baselines, not desktop GUI idle PSS (which will be measured once the `pkg/ui` shell is built in Phase 2).*

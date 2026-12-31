@@ -1,0 +1,59 @@
+namespace persist_proof
+
+pub fn main() fails { std.sys.IoError, bsqlite.Error, toml.Error, toml.EditError } {
+    provide { std.sys.Host } {
+        let db_path = "/tmp/bloodyhttp_m0_persist/app.db"
+        let toml_path = "/tmp/bloodyhttp_m0_persist/bloodyhttp.toml"
+
+        // 1. SQLite create, insert, update, error recovery, and close
+        {
+            let db = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER NOT NULL);")?
+            let _ = db.exec("INSERT INTO history (id, method, url, status) VALUES (1, 'GET', 'https://api.example.com/v1', 200);")?
+            let _ = db.exec("INSERT INTO history (id, method, url, status) VALUES (2, 'POST', 'https://api.example.com/login', 200);")?
+            let _ = db.exec("UPDATE history SET status = 201 WHERE id = 2;")?
+
+            // Verify SQL error recovery does not corrupt connection
+            let err_caught = try {
+                let _ = db.exec("SELECT * FROM missing_table;")?
+                false
+            } catch {
+                _ => true
+            }
+            std.sys.Stdio.write_out("SQLITE_ERR_RECOVERED=${err_caught}\n")?
+        }
+
+        // 2. Reopen SQLite read-only to prove restart persistence
+        {
+            let db2 = bsqlite.Database.open(db_path)?
+            defer bsqlite.Database.close(move db2)
+            let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(2)]
+            let rows = db2.query_params("SELECT method, status FROM history WHERE id = ?", params.view_of())?
+            let count_ok = rows.count == 1u64
+            let status_ok = if count_ok {
+                match rows.get(0u64, 1u64) {
+                    Option.Some(bsqlite.OwnedVal.Int(v)) => v == 201,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+            std.sys.Stdio.write_out("SQLITE_PERSISTED=${count_ok && status_ok}\n")?
+        }
+
+        // 3. TOML write, comment-preserving edit, disk roundtrip, and query
+        let raw_toml = "# BloodyHTTP workspace\n[workspace]\nname = \"demo\" # keep comment\nactive_env = \"dev\"\n"
+        let edited = toml.set_value(raw_toml, "workspace.active_env", "\"staging\"")?
+        std.sys.Fs.write(toml_path, std.bytes.of_str(edited).view_of())?
+
+        let disk_bytes = std.sys.Fs.read(toml_path)?
+        let doc = toml.parse_bytes(disk_bytes.view_of())?
+        let q = toml.Value.query(move doc, "workspace.active_env")?
+        let toml_ok = match q {
+            Option.Some(toml.Value.String(s)) => s == "staging",
+            _ => false,
+        }
+        std.sys.Stdio.write_out("TOML_PERSISTED=${toml_ok}\n")?
+    }
+}

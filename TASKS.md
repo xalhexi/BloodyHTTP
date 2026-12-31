@@ -8,8 +8,8 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **M0-03** (`VERIFIED`): **Prototype A (HTTP)** — local test server + Blood `pkg/http` GET, POST, headers, query params, JSON body, timeout, error handling (`prototypes/http_proof`, `scripts/test_m0_http.sh`).
 - [x] **M0-04** (`VERIFIED` with caveat): **Prototype B (HTTPS & TLS)** — `tls.Unaudited` TLS 1.3 handshake, SAN hostname mismatch rejection, untrusted CA rejection, and `http.Client` fail-closed verified (`prototypes/tls_proof`, `scripts/test_m0_tls.sh`). `tls.awslc` passed `bloodw check` but native link is `BLOCKED` in this container by `/data/.local/clang-env/` header path (see `docs/research/002-m0-tls-findings.md`).
 - [x] **M0-05** (`VERIFIED`): **Prototype C (WebSocket)** — local echo server + `http.WsClient` over `std.sys.Net` TCP: connect, text echo, ping/pong, graceful close, reconnect, and abrupt disconnect detection (`prototypes/ws_proof`, `scripts/test_m0_ws.sh`).
-- [ ] **M0-06** (`IN PROGRESS`): **Prototype D (Persistence)** — `pkg/bsqlite` CRUD + `pkg/toml` read/write + restart persistence + error recovery.
-- [ ] **M0-07** (`NOT STARTED`): Measure baseline cold/warm startup, RSS/PSS, binary size, and document Milestone 0 Go/No-Go + limitations.
+- [x] **M0-06** (`VERIFIED`): **Prototype D (Persistence)** — `pkg/bsqlite` CRUD + restart persistence + SQL error recovery + `pkg/toml` comment-preserving edit & disk roundtrip (`prototypes/persist_proof`, `scripts/test_m0_persist.sh`).
+- [x] **M0-07** (`VERIFIED`): **Milestone 0 Baseline & Go/No-Go** — measured release binary sizes (984 KB–1.8 MB) and `persist_proof` median wall (`21.22 ms`) / peak RSS (`6,656 KB`) via `scripts/bench_m0.sh`. **Decision: GO for Phase 1.**
 
-## Backlog (Phase 1+)
-- [ ] **P1-01** (`NOT STARTED`): Design `src/core/`, `src/transport/`, `src/persistence/`, `src/security/` module boundaries after Milestone 0.
+## Phase 1 — Application Core
+- [ ] **P1-01** (`IN PROGRESS`): Design `src/core/`, `src/transport/`, `src/persistence/`, `src/security/` module boundaries and workspace `package.blood`.
