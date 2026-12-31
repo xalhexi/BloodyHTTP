@@ -32,3 +32,107 @@ test "headless app resolves variables, executes stubbed request, and redacts hea
         assert finished_ok
     }
 }
+
+test "headless event loop emits RequestCancelled when cancelled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        src.cancel()
+
+        let spec = bloodyhttp.core.RequestSpec.get("cancel-1", "https://api.example.com/slow")
+        let outcome = run_headless_request_checked(move spec, [], bloodyhttp.security.SecurityPolicy.strict(), src.token())
+        let ok = match outcome {
+            .Cancelled(.RequestCancelled { id }) => id == "cancel-1",
+            _ => false,
+        }
+        assert ok
+    }
+}
+
+test "headless event loop emits RequestFailed on transport error" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "bad-hdr-1",
+            name: "Bad Header",
+            method: .Custom("BREW"),
+            url: "https://api.example.com/coffee",
+            params: [],
+            headers: [],
+            auth: .None,
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let outcome = run_headless_request_checked(move spec, [], bloodyhttp.security.SecurityPolicy.strict(), src.token())
+        let ok = match outcome {
+            .Failed(.RequestFailed { id, .. }) => id == "bad-hdr-1",
+            _ => false,
+        }
+        assert ok
+    }
+}
+
+test "headless request records redacted history in sqlite" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/v1/profile", 200u16, r#"{"user":"nas"}"#)
+
+        let dir = "/tmp/bloodyhttp_p1_app_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/app_history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        let store = bloodyhttp.persistence.HistoryStore.open(db_path)?
+        defer store.close()
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let vars: Vec<bloodyhttp.core.VariableEntry> = [bloodyhttp.core.VariableEntry.new("host", "https://api.example.com", false)]
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "prof-1",
+            name: "Profile",
+            method: .Get,
+            url: "{{host}}/v1/profile",
+            params: [],
+            headers: [
+                bloodyhttp.core.KeyValue.new("Authorization", "Bearer top-secret-jwt"),
+                bloodyhttp.core.KeyValue.new("X-Api-Key", "live-key-999"),
+            ],
+            auth: .None,
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+
+        let outcome = run_headless_and_record(
+            move spec,
+            vars.view_of(),
+            bloodyhttp.security.SecurityPolicy.strict(),
+            src.token(),
+            mut store,
+            9000i64,
+        )?
+
+        let completed_ok = match outcome {
+            .Completed { event: .RequestFinished { id, status, .. }, .. } => id == "prof-1" && status == 200u16,
+            _ => false,
+        }
+        assert completed_ok
+
+        let recent = store.list_recent(1u64)?
+        assert recent.len() == 1u64
+        assert recent[0].url == "https://api.example.com/v1/profile"
+        let hdrs = store.get_redacted_headers(recent[0].id)?
+        let redacted_ok = match hdrs {
+            .Some((rq, _)) => {
+                !rq.contains("top-secret-jwt")
+                    && !rq.contains("live-key-999")
+                    && rq.contains("Authorization: [REDACTED]")
+                    && rq.contains("X-Api-Key: [REDACTED]")
+            }
+            .None => false,
+        }
+        assert redacted_ok
+    }
+}

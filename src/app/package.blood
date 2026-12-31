@@ -7,6 +7,7 @@ Package {
         Dep { name: "bloodyhttp.security" },
         Dep { name: "bloodyhttp.persistence", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "bloodyhttp.transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]

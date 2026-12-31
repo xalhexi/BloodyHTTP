@@ -4,6 +4,7 @@ Package {
     caps: [.Clock, .Fs, .Random, .Stdio]
     deps: [
         Dep { name: "bloodyhttp.core" },
+        Dep { name: "bloodyhttp.security" },
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "toml", source: .Blood },
     ]

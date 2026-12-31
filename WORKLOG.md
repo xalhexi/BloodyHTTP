@@ -62,3 +62,17 @@
   - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp` (104 KB dev binary; prints `BloodyHTTP Core v0.1.0 (Phase 1 Application Core)`).
 - **Self-Rating (Cycle 5):**
   - Functional: 14/20 | Reliability: 12/15 | Security: 11/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 8/10 | Docs: 5/5 → **55/100** (`P1-01` complete; next `P1-02`: collection/environment TOML persistence + history redaction + cancellation event-loop tests).
+
+
+## Cycle 6 — 2027-01-01 07:35 PHT (Phase 1 Application Core Complete — P1-02)
+- **Implemented:**
+  - `src/persistence/store.blood`: `HistoryStore.record_redacted` + `HistoryStore.get_redacted_headers` (persisting `Authorization`/`Set-Cookie`/`X-Api-Key` as `[REDACTED]` in SQLite), `EnvironmentProfile` (`save_environment_toml`, `load_environment_toml` with `secret = true` values stripped before writing to TOML), and `CollectionSpec` (`save_collection_toml`, `load_collection_toml`).
+  - `src/app/main.blood`: `HeadlessOutcome` (`Completed`, `Cancelled`, `Failed`), `run_headless_request_checked`, and `run_headless_and_record` (auto-redacting request/response headers into SQLite history).
+  - `src/persistence/persistence_tests.blood` & `src/app/app_tests.blood`: 5 new tests covering SQLite header redaction, TOML environment/collection roundtrip & secret stripping, headless cancellation (`AppEvent.RequestCancelled`), transport error mapping (`AppEvent.RequestFailed`), and end-to-end `run_headless_and_record`.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=16 executed=10 passed=16 failed=0 skipped=0 refused=0 cached=6`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Phase 1 Exit:** All Phase 1 Application Core criteria verified; advancing to **Phase 2 (`P2-01` — HTTP Studio)**.
+- **Self-Rating (Cycle 6):**
+  - Functional: 16/20 | Reliability: 14/15 | Security: 14/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 9/10 | Docs: 5/5 → **63/100** (Phase 1 complete; Phase 2 HTTP Studio next).

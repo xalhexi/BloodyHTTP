@@ -1,5 +1,11 @@
 namespace bloodyhttp
 
+pub enum HeadlessOutcome {
+    Completed { event: bloodyhttp.core.AppEvent, summary: bloodyhttp.core.ResponseSummary },
+    Cancelled(bloodyhttp.core.AppEvent),
+    Failed(bloodyhttp.core.AppEvent),
+}
+
 pub fn run_headless_request(
     move spec: bloodyhttp.core.RequestSpec,
     vars: [bloodyhttp.core.VariableEntry],
@@ -16,6 +22,63 @@ pub fn run_headless_request(
         elapsed_ms: summary.elapsed_ms,
     }
     (ev, summary)
+}
+
+/// Runs a headless request and maps cancellation/transport errors to `AppEvent` variants.
+pub fn run_headless_request_checked(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+) -> HeadlessOutcome needs { http.Client, std.tasks.Tasks } {
+    let req_id = spec.id.clone()
+    try {
+        let (ev, summary) = run_headless_request(move spec, vars, policy, cancel)?
+        .Completed { event: ev, summary }
+    } catch {
+        bloodyhttp.transport.TransportError.Cancelled => {
+            .Cancelled(.RequestCancelled { id: req_id })
+        }
+        bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
+            .Failed(.RequestFailed { id: req_id, error: msg })
+        }
+        bloodyhttp.transport.TransportError.Http(msg) => {
+            .Failed(.RequestFailed { id: req_id, error: msg })
+        }
+        bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
+            .Failed(.RequestFailed { id: req_id, error: msg })
+        }
+    }
+}
+
+/// Runs a headless request and persists redacted history to SQLite on completion.
+pub fn run_headless_and_record(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+    mut store: bloodyhttp.persistence.HistoryStore,
+    timestamp_ns: i64,
+) -> HeadlessOutcome needs { http.Client, std.tasks.Tasks, std.sys.Fs } fails { bsqlite.Error } {
+    let method_str = spec.method.to_str()
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let req_headers = spec.headers.clone()
+    let outcome = run_headless_request_checked(move spec, vars, policy, cancel)
+    match outcome {
+        .Completed { summary, .. } => {
+            store.record_redacted(
+                method_str,
+                resolved_url,
+                req_headers.view_of(),
+                summary.headers.view_of(),
+                summary.status,
+                summary.elapsed_ms,
+                timestamp_ns,
+            )?
+        }
+        _ => {}
+    }
+    outcome
 }
 
 pub fn main() fails { std.sys.IoError } {

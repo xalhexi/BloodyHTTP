@@ -54,3 +54,93 @@ test "workspace toml config loads and edits active_env preserving comments" {
         assert text_after.contains("# keep")
     }
 }
+
+test "history store redacts sensitive headers before persisting" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/bloodyhttp_p1_persist_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/redacted_history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        let store = HistoryStore.open(db_path)?
+        defer store.close()
+        let req_h: Vec<bloodyhttp.core.KeyValue> = [
+            bloodyhttp.core.KeyValue.new("Authorization", "Bearer super-secret-token"),
+            bloodyhttp.core.KeyValue.new("Accept", "application/json"),
+        ]
+        let resp_h: Vec<bloodyhttp.core.KeyValue> = [
+            bloodyhttp.core.KeyValue.new("Set-Cookie", "sid=secret123"),
+            bloodyhttp.core.KeyValue.new("Content-Type", "application/json"),
+        ]
+        store.record_redacted("GET", "https://api.example.com/me", req_h.view_of(), resp_h.view_of(), 200u16, 15u64, 5000i64)?
+
+        let recent = store.list_recent(1u64)?
+        assert recent.len() == 1u64
+        let hdrs = store.get_redacted_headers(recent[0].id)?
+        let ok = match hdrs {
+            .Some((rq, rs)) => {
+                !rq.contains("super-secret-token")
+                    && rq.contains("Authorization: [REDACTED]")
+                    && rq.contains("Accept: application/json")
+                    && !rs.contains("sid=secret123")
+                    && rs.contains("Set-Cookie: [REDACTED]")
+            }
+            .None => false,
+        }
+        assert ok
+    }
+}
+
+test "environment and collection toml roundtrip strips secret values" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/bloodyhttp_p1_persist_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let env_path = "${dir}/staging.env.toml"
+        let col_path = "${dir}/users.col.toml"
+
+        let env = EnvironmentProfile {
+            name: "staging",
+            vars: [
+                bloodyhttp.core.VariableEntry.new("base_url", "https://staging.example.com", false),
+                bloodyhttp.core.VariableEntry.new("api_token", "do-not-write-to-git", true),
+            ],
+        }
+        save_environment_toml(env_path, env)?
+
+        let raw_env = std.sys.Fs.read(env_path)?
+        let env_text = raw_env.view_of().to_str() ?? ""
+        assert !env_text.contains("do-not-write-to-git")
+
+        let loaded_env = load_environment_toml(env_path)?
+        assert loaded_env.name == "staging"
+        assert loaded_env.vars.len() == 2u64
+        assert loaded_env.vars[0].key == "base_url"
+        assert loaded_env.vars[0].value == "https://staging.example.com"
+        assert loaded_env.vars[1].secret
+        assert loaded_env.vars[1].value == ""
+
+        let col = CollectionSpec {
+            name: "Users API",
+            requests: [
+                bloodyhttp.core.RequestSpec.get("list-users", "{{base_url}}/users"),
+                bloodyhttp.core.RequestSpec {
+                    id: "create-user",
+                    name: "Create User",
+                    method: .Post,
+                    url: "{{base_url}}/users",
+                    params: [],
+                    headers: [],
+                    auth: .None,
+                    body: .None,
+                    timeout: bloodyhttp.core.TimeoutSpec.default(),
+                },
+            ],
+        }
+        save_collection_toml(col_path, col)?
+        let loaded_col = load_collection_toml(col_path)?
+        assert loaded_col.name == "Users API"
+        assert loaded_col.requests.len() == 2u64
+        assert loaded_col.requests[0].id == "list-users"
+        assert loaded_col.requests[1].method.to_str() == "POST"
+    }
+}

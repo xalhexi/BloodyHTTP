@@ -13,4 +13,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 
 ## Phase 1 — Application Core
 - [x] **P1-01** (`VERIFIED`): Design and implement `workspace.blood` + `src/core/`, `src/security/`, `src/persistence/`, `src/transport/`, `src/app/` module boundaries with 11 passing unit tests (`bloodw check`, `bloodw test`, `bloodw build bloodyhttp.main`).
-- [ ] **P1-02** (`NOT STARTED`): Implement workspace collection/environment TOML persistence, request/response history redaction integration, and headless event-loop cancellation tests.
+- [x] **P1-02** (`VERIFIED`): Implement workspace collection/environment TOML persistence (secret stripping), SQLite request/response history redaction integration, and headless event-loop cancellation/error tests (`16/16` passing unit tests).
+
+## Phase 2 — HTTP Studio
+- [ ] **P2-01** (`NOT STARTED`): Implement HTTP Studio request builder state, auth/body editors, and response inspector formatting/search helpers (headless + UI-ready models).
