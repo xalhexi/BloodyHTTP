@@ -1,0 +1,63 @@
+namespace bloodyhttp.core
+
+test "ws tab detects ws vs wss and rejects invalid schemes" {
+    let plain = WsTabState.new("ws-1", "Local Echo", "ws://127.0.0.1:18081/ws", 100u64)
+    assert !plain.is_tls
+    assert plain.state is .Disconnected
+
+    let secure = WsTabState.new("ws-2", "Prod Stream", "wss://stream.example.com/v1", 100u64)
+    assert secure.is_tls
+    assert secure.state is .Disconnected
+
+    let bad = WsTabState.new("ws-3", "Invalid", "https://example.com", 100u64)
+    assert bad.state is .Failed { .. }
+}
+
+test "ws tab enforces bounded timeline buffer and tracks ping/pong" {
+    let tab = WsTabState.new("ws-buf", "Echo", "ws://127.0.0.1:8080/ws", 2u64)
+    let _ = tab.record_frame(.System, "open", "connected", 100i64)
+    let _ = tab.record_ping("hb-1", 200i64)
+    let _ = tab.record_pong("hb-1", 4u64, 300i64)
+    let _ = tab.record_frame(.Inbound, "text", "{\"event\":\"tick\"}", 400i64)
+
+    assert tab.timeline.len() == 2u64
+    assert tab.dropped_count == 2u64
+    assert tab.timeline[0].kind == "pong"
+    assert tab.timeline[1].payload == "{\"event\":\"tick\"}"
+    assert tab.ping_stats.pings_sent == 1u64
+    assert tab.ping_stats.pongs_received == 1u64
+    assert tab.ping_stats.last_rtt_ms == 4u64
+}
+
+test "ws tab filters timeline by direction and case-insensitive query" {
+    let tab = WsTabState.new("ws-flt", "Feed", "wss://feed.example.com", 50u64)
+    let _ = tab.record_frame(.Outbound, "text", "{\"sub\":\"BTC-USD\"}", 10i64)
+    let _ = tab.record_frame(.Inbound, "text", "{\"price\":95000,\"pair\":\"btc-usd\"}", 20i64)
+    let _ = tab.record_frame(.Inbound, "text", "{\"price\":3200,\"pair\":\"ETH-USD\"}", 30i64)
+
+    let inbound_btc = tab.filter_timeline(WsTimelineFilter {
+        direction: .Inbound,
+        query: "BTC",
+    })
+    assert inbound_btc.len() == 1u64
+    assert inbound_btc[0].seq == 2u64
+}
+
+test "ws lab manager handles multi-tab open, active tracking, and close" {
+    let mgr = WsLabManager.new()
+    mgr.open_tab("t1", "Tab 1", "ws://localhost:8080", 10u64)
+    mgr.open_tab("t2", "Tab 2", "wss://example.com/ws", 10u64)
+
+    assert mgr.tabs.len() == 2u64
+    assert mgr.active_tab_id == "t2"
+    assert mgr.active_tab_index() == .Some(1u64)
+
+    let _ = mgr.tabs[0].record_frame(.Outbound, "text", "hi", 1i64)
+    let _ = mgr.tabs[1].record_frame(.Inbound, "text", "hello", 2i64)
+    assert mgr.total_messages() == 2u64
+
+    mgr.close_tab("t2")
+    assert mgr.tabs.len() == 1u64
+    assert mgr.active_tab_id == "t1"
+    assert mgr.active_tab_index() == .Some(0u64)
+}

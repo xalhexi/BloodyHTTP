@@ -20,4 +20,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P2-02** (`VERIFIED` with caveat): Implement `StudioSession` controller (`src/app/studio_controller.blood` + `studio_controller_tests.blood`, `21/21` tests passing) wiring `HttpStudioDraft` + `run_headless_and_record` + `ResponseInspector` + SQLite redaction; verified `prototypes/ui_proof` (`pkg/ui` + `pkg/ui.app`) passes `bloodw check` while native link is `BLOCKED` in this container by `/data/.local/clang-env/` header path (see `docs/research/003-p2-ui-findings.md`).
 
 ## Phase 3 — Socket Lab
-- [ ] **P3-01** (`NOT STARTED`): Implement Socket Lab WebSocket session manager (`WsLabSession`, multi-tab `ws://`/`wss://` state, message timeline filter/search, ping/pong tracking, and bounded buffers) with unit tests.
+- [x] **P3-01** (`VERIFIED`): Implement Socket Lab WebSocket session manager (`WsLabManager`, `WsTabState`, `ws://`/`wss://` scheme validation, `WsTimelineFilter` direction/search, `WsPingStats` ping/pong RTT tracking, and bounded buffers) in `src/core/socket_lab.blood` + `src/core/socket_lab_tests.blood` (`25/25` tests passing).
+
+## Phase 4 — Workspace & Collections
+- [ ] **P4-01** (`NOT STARTED`): Implement cURL command parser/importer (`import_curl`) and workspace collection export/import helpers with unit tests.

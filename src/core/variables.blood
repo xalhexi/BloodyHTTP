@@ -108,3 +108,38 @@ pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
 
     out.to_str() ?? base_url.clone()
 }
+
+
+/// Case-insensitive ASCII substring search.
+pub fn contains_ascii_ci(haystack: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 {
+        return true
+    }
+    if nb.len() > hb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let limit = hb.len() - nb.len()
+    while i <= limit {
+        let j: u64 = 0u64
+        let matched = true
+        while j < nb.len() {
+            let a = hb[i + j]
+            let b = nb[j]
+            let la = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if la != lb {
+                matched = false
+                break
+            }
+            j += 1u64
+        }
+        if matched {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}

@@ -1,0 +1,234 @@
+namespace bloodyhttp.core
+
+@derive(Copy, Eq)
+pub enum WsEndpointScheme {
+    Ws,
+    Wss,
+    Invalid,
+}
+
+pub fn parse_ws_scheme(url: str) -> WsEndpointScheme {
+    if url.starts_with("wss://") || url.starts_with("WSS://") {
+        .Wss
+    } else if url.starts_with("ws://") || url.starts_with("WS://") {
+        .Ws
+    } else {
+        .Invalid
+    }
+}
+
+@derive(Copy, Eq)
+pub enum WsFilterDirection {
+    All,
+    Outbound,
+    Inbound,
+    System,
+}
+
+pub struct WsPingStats {
+    pub pings_sent: u64,
+    pub pongs_received: u64,
+    pub last_ping_payload: str,
+    pub last_rtt_ms: u64,
+}
+
+pub fn WsPingStats.empty() -> WsPingStats {
+    WsPingStats {
+        pings_sent: 0u64,
+        pongs_received: 0u64,
+        last_ping_payload: "",
+        last_rtt_ms: 0u64,
+    }
+}
+
+pub struct WsTimelineFilter {
+    pub direction: WsFilterDirection,
+    pub query: str,
+}
+
+pub struct WsTabState {
+    pub id: str,
+    pub name: str,
+    pub url: str,
+    pub is_tls: bool,
+    pub state: WsSessionState,
+    pub headers: Vec<KeyValue>,
+    pub auto_reconnect: bool,
+    pub ping_stats: WsPingStats,
+    pub max_log_entries: u64,
+    pub next_seq: u64,
+    pub timeline: Vec<WsLogEntry>,
+    pub dropped_count: u64,
+}
+
+pub fn WsTabState.new(id: str, name: str, url: str, max_log_entries: u64) -> WsTabState {
+    let scheme = parse_ws_scheme(url)
+    let is_tls = scheme == .Wss
+    let initial_state = if scheme == .Invalid {
+        WsSessionState.Failed("URL must start with ws:// or wss://")
+    } else {
+        WsSessionState.Disconnected
+    }
+    let cap = if max_log_entries == 0u64 { 1u64 } else { max_log_entries }
+
+    WsTabState {
+        id: id.clone(),
+        name: name.clone(),
+        url: url.clone(),
+        is_tls,
+        state: initial_state,
+        headers: [],
+        auto_reconnect: false,
+        ping_stats: WsPingStats.empty(),
+        max_log_entries: cap,
+        next_seq: 1u64,
+        timeline: [],
+        dropped_count: 0u64,
+    }
+}
+
+pub fn WsTabState.transition(mut tab: WsTabState, move next: WsSessionState) {
+    tab.state = next
+}
+
+pub fn WsTabState.record_frame(
+    mut tab: WsTabState,
+    direction: WsDirection,
+    kind: str,
+    payload: str,
+    timestamp_ns: i64,
+) -> u64 {
+    let seq = tab.next_seq
+    tab.next_seq += 1u64
+    if tab.timeline.len() >= tab.max_log_entries {
+        try {
+            let _ = tab.timeline.remove(0u64)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+        tab.dropped_count += 1u64
+    }
+    tab.timeline.push(WsLogEntry {
+        seq,
+        direction,
+        kind: kind.clone(),
+        payload: payload.clone(),
+        timestamp_ns,
+    })
+    seq
+}
+
+pub fn WsTabState.record_ping(mut tab: WsTabState, payload: str, timestamp_ns: i64) -> u64 {
+    tab.ping_stats.pings_sent += 1u64
+    tab.ping_stats.last_ping_payload = payload.clone()
+    tab.record_frame(.Outbound, "ping", payload, timestamp_ns)
+}
+
+pub fn WsTabState.record_pong(
+    mut tab: WsTabState,
+    payload: str,
+    rtt_ms: u64,
+    timestamp_ns: i64,
+) -> u64 {
+    tab.ping_stats.pongs_received += 1u64
+    tab.ping_stats.last_rtt_ms = rtt_ms
+    tab.record_frame(.Inbound, "pong", payload, timestamp_ns)
+}
+
+priv fn direction_matches(entry_dir: WsDirection, filter_dir: WsFilterDirection) -> bool {
+    match filter_dir {
+        .All => true,
+        .Outbound => match entry_dir { .Outbound => true, _ => false },
+        .Inbound => match entry_dir { .Inbound => true, _ => false },
+        .System => match entry_dir { .System => true, _ => false },
+    }
+}
+
+pub fn WsTabState.filter_timeline(tab: WsTabState, filter: WsTimelineFilter) -> Vec<WsLogEntry> {
+    let trimmed = filter.query.trim()
+    let out: Vec<WsLogEntry> = []
+    for entry in tab.timeline {
+        if !direction_matches(entry.direction, filter.direction) {
+            continue
+        }
+        if trimmed.len() > 0u64 {
+            let hit = contains_ascii_ci(entry.kind, trimmed) || contains_ascii_ci(entry.payload, trimmed)
+            if !hit {
+                continue
+            }
+        }
+        out.push(WsLogEntry {
+            seq: entry.seq,
+            direction: entry.direction,
+            kind: entry.kind.clone(),
+            payload: entry.payload.clone(),
+            timestamp_ns: entry.timestamp_ns,
+        })
+    }
+    out
+}
+
+pub struct WsLabManager {
+    pub tabs: Vec<WsTabState>,
+    pub active_tab_id: str,
+}
+
+pub fn WsLabManager.new() -> WsLabManager {
+    WsLabManager {
+        tabs: [],
+        active_tab_id: "",
+    }
+}
+
+pub fn WsLabManager.open_tab(
+    mut mgr: WsLabManager,
+    id: str,
+    name: str,
+    url: str,
+    max_log_entries: u64,
+) {
+    let tab = WsTabState.new(id, name, url, max_log_entries)
+    mgr.tabs.push(move tab)
+    mgr.active_tab_id = id.clone()
+}
+
+pub fn WsLabManager.close_tab(mut mgr: WsLabManager, id: str) {
+    let i: u64 = 0u64
+    while i < mgr.tabs.len() {
+        if mgr.tabs[i].id == id {
+            try {
+                let _ = mgr.tabs.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            if mgr.active_tab_id == id {
+                mgr.active_tab_id = if mgr.tabs.len() > 0u64 {
+                    mgr.tabs[0].id.clone()
+                } else {
+                    ""
+                }
+            }
+            return
+        }
+        i += 1u64
+    }
+}
+
+pub fn WsLabManager.active_tab_index(mgr: WsLabManager) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < mgr.tabs.len() {
+        if mgr.tabs[i].id == mgr.active_tab_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn WsLabManager.total_messages(mgr: WsLabManager) -> u64 {
+    let total: u64 = 0u64
+    for tab in mgr.tabs {
+        total += tab.timeline.len()
+    }
+    total
+}

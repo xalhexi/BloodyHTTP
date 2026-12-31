@@ -102,3 +102,17 @@
 - **Phase 2 Exit:** HTTP Studio core models, controller, and `pkg/ui` typecheck verified; advancing to **Phase 3 (`P3-01` — Socket Lab)**.
 - **Self-Rating (Cycle 8):**
   - Functional: 18/20 | Reliability: 15/15 | Security: 15/20 | Performance: 6/15 | UI/UX: 5/15 | Architecture: 9/10 | Docs: 5/5 → **73/100**.
+
+
+## Cycle 9 — 2027-01-01 07:43 PHT (Phase 3 Socket Lab Complete — P3-01)
+- **Implemented:**
+  - [socket_lab.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/socket_lab.blood): `WsEndpointScheme` (`parse_ws_scheme` for `ws://`/`wss://`), `WsFilterDirection`, `WsPingStats`, `WsTimelineFilter`, `WsTabState` (`transition`, `record_frame` with bounded ring eviction + `dropped_count`, `record_ping`, `record_pong`, `filter_timeline`), and `WsLabManager` (`open_tab`, `close_tab`, `active_tab_index`, `total_messages`).
+  - Deduplicated ASCII case-insensitive substring search into shared `contains_ascii_ci` in [variables.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/variables.blood) (used by both `ResponseInspector` and `WsTabState`).
+  - [socket_lab_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/socket_lab_tests.blood): 4 unit tests covering `ws://`/`wss://` + invalid scheme rejection, bounded buffer eviction + ping/pong RTT tracking, direction/query timeline filtering, and multi-tab `WsLabManager`.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=25 executed=16 passed=25 failed=0 skipped=0 refused=0 cached=9`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Phase 3 Exit:** Socket Lab core session manager and bounded timeline verified; advancing to **Phase 4 (`P4-01` — Workspace & Collections)**.
+- **Self-Rating (Cycle 9):**
+  - Functional: 19/20 | Reliability: 15/15 | Security: 15/20 | Performance: 7/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **76/100**.
