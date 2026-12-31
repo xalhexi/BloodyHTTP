@@ -23,4 +23,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P3-01** (`VERIFIED`): Implement Socket Lab WebSocket session manager (`WsLabManager`, `WsTabState`, `ws://`/`wss://` scheme validation, `WsTimelineFilter` direction/search, `WsPingStats` ping/pong RTT tracking, and bounded buffers) in `src/core/socket_lab.blood` + `src/core/socket_lab_tests.blood` (`25/25` tests passing).
 
 ## Phase 4 — Workspace & Collections
-- [ ] **P4-01** (`NOT STARTED`): Implement cURL command parser/importer (`import_curl`) and workspace collection export/import helpers with unit tests.
+- [x] **P4-01** (`VERIFIED`): Implement cURL/Postman import parser (`src/core/importers.blood`), workspace collection/environment manager (`src/persistence/workspace_mgr.blood`), and SQLite history search/filter (`src/persistence/store.blood`) with `30/30` passing unit tests.
+
+## Phase 5 — Network Observatory
+- [ ] **P5-01** (`NOT STARTED`): Implement Network Observatory timing breakdown models and measurable phase collector (DNS/TCP/TLS/TTFB/transfer where exposed, explicitly marking unavailable hooks) with unit tests.

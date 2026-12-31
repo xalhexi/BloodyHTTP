@@ -1,0 +1,55 @@
+namespace bloodyhttp.core
+
+test "import_curl parses multiline POST with headers, bearer auth, and JSON body" {
+    let cmd = "curl -X POST \\\n  -H 'Content-Type: application/json' \\\n  -H \"Authorization: Bearer tok_123\" \\\n  --data-raw '{\"ok\":true}' \\\n  https://api.example.com/v1/items"
+    try {
+        let req = import_curl(cmd)?
+        assert req.method.to_str() == "POST"
+        assert req.url == "https://api.example.com/v1/items"
+        assert req.headers.len() == 1u64
+        assert req.headers[0].key == "Content-Type"
+        assert req.auth is .Bearer { .. }
+        assert req.body is .Json { .. }
+    } catch {
+        ImportError.EmptyInput => assert false,
+        ImportError.MissingUrl => assert false,
+        ImportError.InvalidJson { .. } => assert false,
+    }
+}
+
+test "import_curl infers POST on data flag and supports basic auth and -G override" {
+    try {
+        let post_req = import_curl("curl -u alice:s3cr3t -d 'a=1' https://example.com/submit")?
+        assert post_req.method.to_str() == "POST"
+        assert post_req.auth is .Basic { .. }
+        assert post_req.body is .Text { .. }
+
+        let get_req = import_curl("curl -G -d 'q=blood' https://example.com/search")?
+        assert get_req.method.to_str() == "GET"
+    } catch {
+        ImportError.EmptyInput => assert false,
+        ImportError.MissingUrl => assert false,
+        ImportError.InvalidJson { .. } => assert false,
+    }
+}
+
+test "import_postman_collection parses v2.1 nested folders, headers, and raw JSON body" {
+    let json_doc = "{\"info\":{\"name\":\"Demo API\"},\"item\":[{\"name\":\"Health\",\"request\":{\"method\":\"GET\",\"url\":\"https://api.example.com/health\"}},{\"name\":\"Users\",\"item\":[{\"name\":\"Create User\",\"request\":{\"method\":\"POST\",\"header\":[{\"key\":\"Content-Type\",\"value\":\"application/json\"},{\"key\":\"X-Debug\",\"value\":\"1\",\"disabled\":true}],\"body\":{\"mode\":\"raw\",\"raw\":\"{\\\"name\\\":\\\"Ada\\\"}\"},\"url\":{\"raw\":\"https://api.example.com/users\"}}}]}]}"
+    try {
+        let (col_name, reqs) = import_postman_collection(json_doc)?
+        assert col_name == "Demo API"
+        assert reqs.len() == 2u64
+        assert reqs[0].name == "Health"
+        assert reqs[0].method.to_str() == "GET"
+        assert reqs[1].name == "Create User"
+        assert reqs[1].method.to_str() == "POST"
+        assert reqs[1].url == "https://api.example.com/users"
+        assert reqs[1].headers.len() == 2u64
+        assert !reqs[1].headers[1].enabled
+        assert reqs[1].body is .Json { .. }
+    } catch {
+        ImportError.EmptyInput => assert false,
+        ImportError.MissingUrl => assert false,
+        ImportError.InvalidJson { .. } => assert false,
+    }
+}

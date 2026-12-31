@@ -1,0 +1,136 @@
+namespace bloodyhttp.persistence
+
+pub struct WorkspaceManager {
+    pub name: str,
+    pub active_env: str,
+    pub environments: Vec<EnvironmentProfile>,
+    pub collections: Vec<CollectionSpec>,
+}
+
+pub fn WorkspaceManager.new(name: str, active_env: str) -> WorkspaceManager {
+    WorkspaceManager {
+        name: name.clone(),
+        active_env: active_env.clone(),
+        environments: [],
+        collections: [],
+    }
+}
+
+pub fn WorkspaceManager.upsert_environment(mut mgr: WorkspaceManager, move env: EnvironmentProfile) {
+    let i: u64 = 0u64
+    while i < mgr.environments.len() {
+        if mgr.environments[i].name == env.name {
+            mgr.environments[i] = move env
+            return
+        }
+        i += 1u64
+    }
+    mgr.environments.push(move env)
+}
+
+pub fn WorkspaceManager.select_environment(mut mgr: WorkspaceManager, env_name: str) -> bool {
+    for env in mgr.environments {
+        if env.name == env_name {
+            mgr.active_env = env_name.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn WorkspaceManager.active_variables(mgr: WorkspaceManager) -> Vec<bloodyhttp.core.VariableEntry> {
+    let out: Vec<bloodyhttp.core.VariableEntry> = []
+    for env in mgr.environments {
+        if env.name == mgr.active_env {
+            for v in env.vars {
+                out.push(bloodyhttp.core.VariableEntry.new(v.key, v.value, v.secret))
+            }
+            return out
+        }
+    }
+    out
+}
+
+pub fn WorkspaceManager.upsert_collection(mut mgr: WorkspaceManager, move col: CollectionSpec) {
+    let i: u64 = 0u64
+    while i < mgr.collections.len() {
+        if mgr.collections[i].name == col.name {
+            mgr.collections[i] = move col
+            return
+        }
+        i += 1u64
+    }
+    mgr.collections.push(move col)
+}
+
+pub fn WorkspaceManager.add_request(
+    mut mgr: WorkspaceManager,
+    collection_name: str,
+    move req: bloodyhttp.core.RequestSpec,
+) {
+    let i: u64 = 0u64
+    while i < mgr.collections.len() {
+        if mgr.collections[i].name == collection_name {
+            mgr.collections[i].requests.push(move req)
+            return
+        }
+        i += 1u64
+    }
+    let reqs: Vec<bloodyhttp.core.RequestSpec> = []
+    reqs.push(move req)
+    mgr.collections.push(CollectionSpec {
+        name: collection_name.clone(),
+        requests: reqs,
+    })
+}
+
+/// Serializes a CollectionSpec to Git-friendly TOML string.
+pub fn export_collection_toml_str(col: CollectionSpec) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# BloodyHTTP Collection\n[collection]\nname = ")
+    out.push_str(toml.format_toml_string(col.name))
+    out.push_str("\n")
+    for req in col.requests {
+        out.push_str("\n[[requests]]\nid = ")
+        out.push_str(toml.format_toml_string(req.id))
+        out.push_str("\nname = ")
+        out.push_str(toml.format_toml_string(req.name))
+        out.push_str("\nmethod = ")
+        out.push_str(toml.format_toml_string(req.method.to_str()))
+        out.push_str("\nurl = ")
+        out.push_str(toml.format_toml_string(req.url))
+        out.push_str("\n")
+    }
+    out.view_of().to_str() ?? ""
+}
+
+/// Parses a CollectionSpec from a TOML string.
+pub fn import_collection_toml_str(raw: str) -> CollectionSpec fails { toml.Error } {
+    let doc_name = toml.parse_bytes(std.bytes.of_str(raw))?
+    let name = match toml.Value.query(move doc_name, "collection.name")? {
+        .Some(.Str { v }) => v,
+        _ => "Untitled Collection",
+    }
+    let doc_reqs = toml.parse_bytes(std.bytes.of_str(raw))?
+    let requests: Vec<bloodyhttp.core.RequestSpec> = []
+    match toml.Value.query(move doc_reqs, "requests")? {
+        .Some(.Array { items }) => {
+            for item in items {
+                let id = item.get_str("id") ?? ""
+                let req_name = item.get_str("name") ?? "Untitled Request"
+                let method_str = item.get_str("method") ?? "GET"
+                let url = item.get_str("url") ?? ""
+                if id != "" && url != "" {
+                    let base = bloodyhttp.core.RequestSpec.get(id, url)
+                    requests.push(bloodyhttp.core.RequestSpec {
+                        name: req_name,
+                        method: bloodyhttp.core.HttpMethod.from_str(method_str),
+                        ..base
+                    })
+                }
+            }
+        }
+        _ => {}
+    }
+    CollectionSpec { name, requests }
+}

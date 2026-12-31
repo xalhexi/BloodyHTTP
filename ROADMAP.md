@@ -6,8 +6,8 @@
 | **1** | Application Core | `VERIFIED` | Headless `core/` + `transport/` + `persistence/` + `security/` models, cancellation, event loop, independent of UI (`P1-01`, `P1-02` verified) |
 | **2** | HTTP Studio | `VERIFIED` | Full HTTP methods, params/headers/auth/body, response inspector (`P2-01`, `P2-02` verified; `pkg/ui` native link deferred to standard Linux) |
 | **3** | Socket Lab | `VERIFIED` | Multi-tab `ws://`/`wss://`, message timeline, filter/search, ping/pong, bounded buffers (`P3-01` verified) |
-| **4** | Workspace & Collections | `IN PROGRESS` | Git-friendly TOML collections, environments, variables, SQLite history, cURL/Postman import |
-| **5** | Network Observatory | `NOT STARTED` | Measurable timing breakdown (only engine-verified phases) |
+| **4** | Workspace & Collections | `VERIFIED` | Git-friendly TOML collections, environments, variables, SQLite history, cURL/Postman import (`P4-01` verified) |
+| **5** | Network Observatory | `IN PROGRESS` | Measurable timing breakdown (only engine-verified phases) |
 | **6** | Test Lab & Automation | `NOT STARTED` | Assertions, chaining, collection runner, CLI |
 | **7** | Additional Protocols | `NOT STARTED` | GraphQL, SSE, OpenAPI, gRPC, Socket.IO, MQTT |
 | **8** | Distribution & Hardening | `NOT STARTED` | Linux `.deb` / AppImage, security review, benchmark report, 1.0.0 |

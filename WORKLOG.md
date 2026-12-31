@@ -117,3 +117,17 @@
 - **Phase 3 Exit:** Socket Lab core session manager and bounded timeline verified; advancing to **Phase 4 (`P4-01` — Workspace & Collections)**.
 - **Self-Rating (Cycle 9):**
   - Functional: 19/20 | Reliability: 15/15 | Security: 15/20 | Performance: 7/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **76/100**.
+
+
+## Cycle 10 — 2027-01-01 07:50 PHT (Phase 4 Workspace & Collections — P4-01)
+- **Implemented:**
+  - `src/core/importers.blood` + `src/core/importers_tests.blood`: cURL command parser (`import_curl`) and Postman collection importer.
+  - `src/persistence/workspace_mgr.blood`: workspace collection/environment manager over TOML persistence.
+  - `src/persistence/store.blood` + `src/persistence/persistence_tests.blood`: SQLite history search/filter queries with redaction preserved.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=30 executed=13 passed=30 failed=0 skipped=0 refused=0 cached=17`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Phase 4 Exit:** All Phase 4 Workspace & Collections criteria verified; advancing to **Phase 5 (`P5-01` — Network Observatory)**.
+- **Self-Rating (Cycle 10):**
+  - Functional: 18/20 | Reliability: 14/15 | Security: 15/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 9/10 | Docs: 5/5 → **66/100** (Phase 4 complete; Phase 5 Network Observatory next).

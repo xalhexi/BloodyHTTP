@@ -144,3 +144,68 @@ test "environment and collection toml roundtrip strips secret values" {
         assert loaded_col.requests[1].method.to_str() == "POST"
     }
 }
+
+test "history store search filters by method, url substring, and status range" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/bloodyhttp_hist_search_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        let store = HistoryStore.open(db_path)?
+        defer store.close()
+        store.record("GET", "https://api.example.com/users", 200u16, 12u64, 100i64)?
+        store.record("POST", "https://api.example.com/users", 201u16, 25u64, 200i64)?
+        store.record("GET", "https://api.example.com/orders", 500u16, 40u64, 300i64)?
+
+        let errors = store.search(HistoryFilter {
+            method: "",
+            url_query: "",
+            min_status: 400u16,
+            max_status: 599u16,
+            limit: 10u64,
+        })?
+        assert errors.len() == 1u64
+        assert errors[0].status == 500u16
+
+        let post_users = store.search(HistoryFilter {
+            method: "post",
+            url_query: "USERS",
+            min_status: 200u16,
+            max_status: 299u16,
+            limit: 10u64,
+        })?
+        assert post_users.len() == 1u64
+        assert post_users[0].method == "POST"
+    }
+}
+
+test "workspace manager handles environments, collections, and TOML string roundtrip" {
+    let mgr = WorkspaceManager.new("BloodyHTTP", "dev")
+    mgr.upsert_environment(EnvironmentProfile {
+        name: "dev",
+        vars: [bloodyhttp.core.VariableEntry.new("host", "http://localhost:8080", false)],
+    })
+    mgr.upsert_environment(EnvironmentProfile {
+        name: "prod",
+        vars: [bloodyhttp.core.VariableEntry.new("host", "https://api.example.com", false)],
+    })
+    assert mgr.active_variables().len() == 1u64
+    assert mgr.active_variables()[0].value == "http://localhost:8080"
+
+    assert mgr.select_environment("prod")
+    assert mgr.active_variables()[0].value == "https://api.example.com"
+
+    mgr.add_request("Core", bloodyhttp.core.RequestSpec.get("r1", "{{host}}/health"))
+    assert mgr.collections.len() == 1u64
+
+    let toml_text = export_collection_toml_str(mgr.collections[0])
+    try {
+        let imported = import_collection_toml_str(toml_text)?
+        assert imported.name == "Core"
+        assert imported.requests.len() == 1u64
+        assert imported.requests[0].url == "{{host}}/health"
+    } catch {
+        toml.Error { .. } => assert false,
+    }
+}

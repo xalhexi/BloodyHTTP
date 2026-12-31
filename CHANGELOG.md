@@ -1,6 +1,7 @@
 # CHANGELOG.md
 
 ## Unreleased
+- Completed Phase 4 Workspace & Collections (`P4-01`): cURL/Postman importers, `WorkspaceManager` TOML collection/environment persistence, and SQLite history search/filter (`30/30` unit tests passing).
 - Completed Phase 3 Socket Lab (`P3-01`): `WsLabManager` multi-tab `ws://`/`wss://` session manager, bounded message timeline, ping/pong RTT tracking, and direction/query filtering (`25/25` unit tests passing).
 - Completed Phase 2 HTTP Studio (`P2-02`): `StudioSession` controller wiring draft builder, variable substitution, redacted SQLite history, and `ResponseInspector` (`21/21` unit tests passing), plus `pkg/ui` typecheck proof (`prototypes/ui_proof`).
 - Implemented Phase 2 HTTP Studio core models (`P2-01`): `HttpStudioDraft` request/auth/body builder and `ResponseInspector` JSON formatter + case-insensitive line search (`19/19` unit tests passing).

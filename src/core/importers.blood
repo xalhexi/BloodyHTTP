@@ -1,0 +1,377 @@
+namespace bloodyhttp.core
+
+pub enum ImportError {
+    EmptyInput,
+    MissingUrl,
+    InvalidJson(str),
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn tokenize_shell(raw: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(raw)
+    let tokens: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let has_token = false
+    let in_single = false
+    let in_double = false
+    let i: u64 = 0u64
+
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_single {
+            if b == 39u8 {
+                in_single = false
+            } else {
+                cur.push_byte(b)
+            }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            if b == 92u8 && i + 1u64 < bytes.len() {
+                let next = bytes[i + 1u64]
+                if next == 10u8 {
+                    i += 2u64
+                    continue
+                }
+                if next == 34u8 || next == 92u8 || next == 36u8 {
+                    cur.push_byte(next)
+                    i += 2u64
+                    continue
+                }
+            }
+            if b == 34u8 {
+                in_double = false
+            } else {
+                cur.push_byte(b)
+            }
+            i += 1u64
+            continue
+        }
+
+        // Line continuation outside quotes: \<LF> or \<CR><LF>
+        if b == 92u8 && i + 1u64 < bytes.len() {
+            let next = bytes[i + 1u64]
+            if next == 10u8 {
+                i += 2u64
+                continue
+            }
+            if next == 13u8 && i + 2u64 < bytes.len() && bytes[i + 2u64] == 10u8 {
+                i += 3u64
+                continue
+            }
+            cur.push_byte(next)
+            has_token = true
+            i += 2u64
+            continue
+        }
+
+        if b == 39u8 {
+            in_single = true
+            has_token = true
+            i += 1u64
+            continue
+        }
+        if b == 34u8 {
+            in_double = true
+            has_token = true
+            i += 1u64
+            continue
+        }
+        if is_ws(b) {
+            if has_token {
+                tokens.push(cur.view_of().to_str() ?? "")
+                cur = std.bytes.Bytes.new()
+                has_token = false
+            }
+            i += 1u64
+            continue
+        }
+        cur.push_byte(b)
+        has_token = true
+        i += 1u64
+    }
+
+    if has_token {
+        tokens.push(cur.view_of().to_str() ?? "")
+    }
+    tokens
+}
+
+priv fn split_header_line(line: str) -> Option<KeyValue> {
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 58u8 {
+            let k_slice = bytes[0u64..i]
+            let v_slice = bytes[(i + 1u64)..bytes.len()]
+            let key = (k_slice.to_str() ?? "").trim()
+            let val = (v_slice.to_str() ?? "").trim()
+            if key.len() > 0u64 {
+                return .Some(KeyValue.new(key, val))
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn split_colon_pair(raw: str) -> (str, str) {
+    let bytes = std.bytes.of_str(raw)
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 58u8 {
+            let u = bytes[0u64..i].to_str() ?? ""
+            let p = bytes[(i + 1u64)..bytes.len()].to_str() ?? ""
+            return (u, p)
+        }
+        i += 1u64
+    }
+    (raw.clone(), "")
+}
+
+priv fn is_json_content_type(ct: str) -> bool {
+    contains_ascii_ci(ct, "application/json") || contains_ascii_ci(ct, "+json")
+}
+
+/// Parses a cURL command string into a RequestSpec.
+pub fn import_curl(raw: str) -> RequestSpec fails { ImportError } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ImportError.EmptyInput
+    }
+    let tokens = tokenize_shell(trimmed)
+    if tokens.len() == 0u64 {
+        fail ImportError.EmptyInput
+    }
+
+    let idx: u64 = 0u64
+    if tokens[0u64] == "curl" {
+        idx = 1u64
+    }
+
+    let method_set = false
+    let force_get = false
+    let method: HttpMethod = .Get
+    let url = ""
+    let headers: Vec<KeyValue> = []
+    let auth: AuthSpec = .None
+    let data_body = ""
+    let has_data = false
+    let json_flag = false
+
+    while idx < tokens.len() {
+        let tok = tokens[idx]
+        if (tok == "-X" || tok == "--request") && idx + 1u64 < tokens.len() {
+            method = HttpMethod.from_str(tokens[idx + 1u64])
+            method_set = true
+            idx += 2u64
+            continue
+        }
+        if (tok == "-H" || tok == "--header") && idx + 1u64 < tokens.len() {
+            let h_raw = tokens[idx + 1u64]
+            if split_header_line(h_raw) is .Some(kv) {
+                if contains_ascii_ci(kv.key, "authorization") && kv.value.starts_with("Bearer ") {
+                    let b = std.bytes.of_str(kv.value)
+                    let tok_val = b[7u64..b.len()].to_str() ?? ""
+                    auth = .Bearer(tok_val.trim())
+                } else {
+                    headers.push(kv)
+                }
+            }
+            idx += 2u64
+            continue
+        }
+        if (tok == "-d" || tok == "--data" || tok == "--data-raw" || tok == "--data-binary" || tok == "--data-ascii") && idx + 1u64 < tokens.len() {
+            data_body = tokens[idx + 1u64].clone()
+            has_data = true
+            idx += 2u64
+            continue
+        }
+        if tok == "--json" && idx + 1u64 < tokens.len() {
+            data_body = tokens[idx + 1u64].clone()
+            has_data = true
+            json_flag = true
+            idx += 2u64
+            continue
+        }
+        if (tok == "-u" || tok == "--user") && idx + 1u64 < tokens.len() {
+            let (user, pass) = split_colon_pair(tokens[idx + 1u64])
+            auth = .Basic { username: user, password: pass }
+            idx += 2u64
+            continue
+        }
+        if (tok == "-A" || tok == "--user-agent") && idx + 1u64 < tokens.len() {
+            headers.push(KeyValue.new("User-Agent", tokens[idx + 1u64]))
+            idx += 2u64
+            continue
+        }
+        if tok == "--url" && idx + 1u64 < tokens.len() {
+            url = tokens[idx + 1u64].clone()
+            idx += 2u64
+            continue
+        }
+        if tok == "-G" || tok == "--get" {
+            force_get = true
+            idx += 1u64
+            continue
+        }
+        if tok == "-k" || tok == "--insecure" || tok == "-s" || tok == "--silent" || tok == "-v" || tok == "--verbose" || tok == "-L" || tok == "--location" || tok == "-i" || tok == "--include" || tok == "--compressed" {
+            idx += 1u64
+            continue
+        }
+        if !tok.starts_with("-") && url == "" {
+            url = tok.clone()
+        }
+        idx += 1u64
+    }
+
+    if url == "" {
+        fail ImportError.MissingUrl
+    }
+
+    if force_get {
+        method = .Get
+    } else if !method_set && has_data {
+        method = .Post
+    }
+
+    let content_type = ""
+    for h in headers {
+        if contains_ascii_ci(h.key, "content-type") {
+            content_type = h.value.clone()
+        }
+    }
+
+    let body: BodySpec = if has_data {
+        if json_flag || is_json_content_type(content_type) {
+            .Json(data_body)
+        } else {
+            let ct = if content_type == "" { "text/plain" } else { content_type }
+            .Text { content_type: ct, body: data_body }
+        }
+    } else {
+        .None
+    }
+
+    RequestSpec {
+        id: "curl-import",
+        name: url.clone(),
+        method,
+        url,
+        params: [],
+        headers,
+        auth,
+        body,
+        timeout: TimeoutSpec.default(),
+    }
+}
+
+priv fn parse_postman_url(node: std.json.Cursor) -> str fails { std.json.Bad } {
+    let k = node.kind()?
+    match k {
+        .Str => node.as_str()?,
+        .Object => node.str_or("raw", "")?,
+        _ => "",
+    }
+}
+
+priv fn collect_postman_items(
+    mut arr_cursor: std.json.Cursor,
+    mut out: Vec<RequestSpec>,
+    next_idx: u64,
+) -> u64 fails { std.json.Bad } {
+    let cur_idx = next_idx
+    while arr_cursor.next_elem()? is .Some(item) {
+        let name = item.str_or("name", "Imported Request")?
+        if item.opt_field("item")? is .Some(nested) {
+            let nested_cur = nested
+            cur_idx = collect_postman_items(mut nested_cur, mut out, cur_idx)?
+            continue
+        }
+        if item.opt_field("request")? is .Some(req) {
+            let method_str = req.str_or("method", "GET")?
+            let url = ""
+            if req.opt_field("url")? is .Some(u_cur) {
+                url = parse_postman_url(u_cur)?
+            }
+            if url == "" {
+                continue
+            }
+            let headers: Vec<KeyValue> = []
+            let content_type = ""
+            if req.opt_field("header")? is .Some(h_arr) {
+                let h_cur_arr = h_arr
+                while h_cur_arr.next_elem()? is .Some(h_cur) {
+                    let hk = h_cur.str_or("key", "")?
+                    let hv = h_cur.str_or("value", "")?
+                    let disabled = h_cur.bool_or("disabled", false)?
+                    if hk != "" {
+                        if contains_ascii_ci(hk, "content-type") && !disabled {
+                            content_type = hv.clone()
+                        }
+                        headers.push(KeyValue { key: hk, value: hv, enabled: !disabled })
+                    }
+                }
+            }
+            let body: BodySpec = .None
+            if req.opt_field("body")? is .Some(b_cur) {
+                let mode = b_cur.str_or("mode", "")?
+                if mode == "raw" {
+                    let raw_body = b_cur.str_or("raw", "")?
+                    if raw_body != "" {
+                        if is_json_content_type(content_type) {
+                            body = .Json(raw_body)
+                        } else {
+                            let ct = if content_type == "" { "text/plain" } else { content_type }
+                            body = .Text { content_type: ct, body: raw_body }
+                        }
+                    }
+                }
+            }
+            cur_idx += 1u64
+            let id = "pm-${cur_idx}"
+            out.push(RequestSpec {
+                id,
+                name,
+                method: HttpMethod.from_str(method_str),
+                url,
+                params: [],
+                headers,
+                auth: .None,
+                body,
+                timeout: TimeoutSpec.default(),
+            })
+        }
+    }
+    cur_idx
+}
+
+/// Parses a Postman Collection v2.1 JSON document into (collection_name, requests).
+pub fn import_postman_collection(raw: str) -> (str, Vec<RequestSpec>) fails { ImportError } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ImportError.EmptyInput
+    }
+    let root = std.json.Cursor.new(std.bytes.of_str(trimmed))
+    let col_name = "Imported Collection"
+    let requests: Vec<RequestSpec> = []
+
+    try {
+        if root.opt_field("info")? is .Some(info) {
+            col_name = info.str_or("name", "Imported Collection")?
+        }
+        if root.opt_field("item")? is .Some(items) {
+            let items_cur = items
+            let _ = collect_postman_items(mut items_cur, mut requests, 0u64)?
+        }
+    } catch {
+        std.json.Bad { expected, .. } => fail ImportError.InvalidJson(expected),
+    }
+
+    (col_name, requests)
+}
