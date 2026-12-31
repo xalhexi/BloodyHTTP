@@ -1,0 +1,13 @@
+.blood/
+.blood-cache/
+.bloodyhttp-loop.lock
+target/
+dist/
+*.log
+*.tmp
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example

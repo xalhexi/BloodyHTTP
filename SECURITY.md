@@ -1,0 +1,12 @@
+# SECURITY.md — Security Policy & Audit Status
+
+## Blood `v0.0.29` TLS & Crypto Status
+- Upstream Blood `v0.0.29` release notes state: *"Crypto and TLS (`std.crypto`, `pkg/crypto`, `pkg/bls`, `pkg/jwt`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `pkg/tls`) and their bindings are unaudited; do not use in production."*
+- `pkg/tls.awslc` wraps AWS-LC (`allow_ffi: true`) and is tagged `(early)` in `pkg/README.md`.
+- **Policy:** Milestone 0 Prototype B will explicitly test valid cert acceptance, invalid/self-signed rejection, expired cert rejection, and hostname mismatch rejection before any release decision.
+
+## Credential & Data Rules
+- Never commit `.env`, API keys, tokens, or private keys.
+- Redact `Authorization`, `Cookie`, and `Set-Cookie` in logs and crash dumps.
+- Strip sensitive headers on cross-origin redirects (`http.Client` `strip_sensitive_cross_origin: true`).
+- Reject HTTPS→HTTP downgrades by default (`allow_https_downgrade: false`).

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BLOOD_BIN="/data/.blood/toolchains/v0.0.29/blood"
+if [ ! -x "$BLOOD_BIN" ]; then
+  echo "error: pinned Blood v0.0.29 not found at $BLOOD_BIN" >&2
+  exit 1
+fi
+exec "$BLOOD_BIN" "$@"
