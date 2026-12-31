@@ -1,0 +1,34 @@
+namespace bloodyhttp
+
+test "headless app resolves variables, executes stubbed request, and redacts headers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/v1/health", 200u16, r#"{"status":"ok"}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let vars: Vec<bloodyhttp.core.VariableEntry> = [bloodyhttp.core.VariableEntry.new("host", "https://api.example.com", false)]
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "health-1",
+            name: "Health Check",
+            method: .Get,
+            url: "{{host}}/v1/health",
+            params: [],
+            headers: [bloodyhttp.core.KeyValue.new("Authorization", "Bearer top-secret")],
+            auth: .None,
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+
+        let safe_headers = bloodyhttp.security.redact_headers(spec.headers.view_of())
+        assert safe_headers[0].value == "[REDACTED]"
+
+        let (ev, summary) = run_headless_request(move spec, vars.view_of(), bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+        assert summary.status == 200u16
+        let finished_ok = match ev {
+            .RequestFinished { id, status, .. } => id == "health-1" && status == 200u16,
+            _ => false,
+        }
+        assert finished_ok
+    }
+}

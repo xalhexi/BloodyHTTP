@@ -46,3 +46,19 @@
 - **Workflow & Schedule:** Created visual Workflow `BloodyHTTP Autonomous Engineering Pipeline` (`ecb01a17-b6a4-408f-bad6-b359713ef866`) and scheduled the 10-minute Routine trigger starting in ~32 min (`23:55Z`).
 - **Self-Rating (Cycle 4):**
   - Functional: 12/20 | Reliability: 10/15 | Security: 8/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 5/10 | Docs: 5/5 → **45/100** (Milestone 0 complete; Phase 1 Core next).
+
+
+## Cycle 5 — 2027-01-01 07:31 PHT (Phase 1 Application Core — P1-01)
+- **Implemented:**
+  - Root `workspace.blood` (`toolchain: "0.0.29"`, 5 workspace members, capability grants for `http`/`schedule` and `http`/`tls.io`) + `package.lock`.
+  - `src/core/` (`bloodyhttp.core`, `caps: []`): `models.blood` (`HttpMethod`, `KeyValue`, `BodySpec`, `AuthSpec`, `TimeoutSpec`, `RequestSpec`, `ResponseSummary`, `HistoryRecord`, `WsSessionState`, `WsDirection`, `WsLogEntry`, `AppEvent`) and `variables.blood` (`VariableScope`, `VariableEntry`, `substitute_vars`, `build_url_with_params`).
+  - `src/security/` (`bloodyhttp.security`, `caps: []`): `policy.blood` (`SecurityPolicy`, `is_sensitive_header`, `redact_header_value`, `redact_headers`, `extract_scheme`, `validate_redirect_scheme`).
+  - `src/persistence/` (`bloodyhttp.persistence`, `caps: [.Clock, .Fs, .Random, .Stdio]`): `store.blood` (`HistoryStore` over `bsqlite.Database`, `WorkspaceConfig`, `load_workspace_config`, `set_active_env` over `toml`).
+  - `src/transport/` (`bloodyhttp.transport`, `caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]`): `http_driver.blood` (`TransportError`, `execute_http` with `CancelToken` + `SecurityPolicy` + `std.enc.base64_str` Basic Auth) and `ws_driver.blood` (`BoundedWsLog`, `ws_flush_tx`, `ws_phase_to_state`).
+  - `src/app/` (`bloodyhttp`, `entry: "bloodyhttp.main"`): `main.blood` (`run_headless_request`, `main`).
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp` (104 KB dev binary; prints `BloodyHTTP Core v0.1.0 (Phase 1 Application Core)`).
+- **Self-Rating (Cycle 5):**
+  - Functional: 14/20 | Reliability: 12/15 | Security: 11/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 8/10 | Docs: 5/5 → **55/100** (`P1-01` complete; next `P1-02`: collection/environment TOML persistence + history redaction + cancellation event-loop tests).

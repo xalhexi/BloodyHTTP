@@ -1,0 +1,110 @@
+namespace bloodyhttp.core
+
+pub enum VariableScope {
+    Environment,
+    Collection,
+    Global,
+}
+
+pub struct VariableEntry {
+    pub key: str,
+    pub value: str,
+    pub secret: bool,
+}
+
+pub fn VariableEntry.new(key: str, value: str, secret: bool) -> VariableEntry {
+    VariableEntry { key: key.clone(), value: value.clone(), secret }
+}
+
+priv fn find_var(name: str, vars: [VariableEntry]) -> Option<str> {
+    for entry in vars {
+        if entry.key == name {
+            return .Some(entry.value.clone())
+        }
+    }
+    .None
+}
+
+/// Expands `{{var}}` placeholders in `input` using `vars`.
+/// Unmatched placeholders are preserved verbatim.
+pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
+    let bytes = std.bytes.of_str(input)
+    let len = bytes.len()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+
+    while i < len {
+        if i + 1u64 < len && bytes[i] == 123u8 && bytes[i + 1u64] == 123u8 {
+            // Look for closing "}}"
+            let j = i + 2u64
+            let found_end = false
+            let end_idx: u64 = 0u64
+            while j + 1u64 < len {
+                if bytes[j] == 125u8 && bytes[j + 1u64] == 125u8 {
+                    found_end = true
+                    end_idx = j
+                    break
+                }
+                j += 1u64
+            }
+            if found_end {
+                let raw_name = input[i + 2u64..end_idx]
+                let trimmed = raw_name.trim()
+                match find_var(trimmed, vars) {
+                    .Some(val) => {
+                        out.push_bytes(std.bytes.of_str(val).view_of())
+                        i = end_idx + 2u64
+                    }
+                    .None => {
+                        out.push_bytes(std.bytes.of_str(input[i..end_idx + 2u64]).view_of())
+                        i = end_idx + 2u64
+                    }
+                }
+            } else {
+                out.push_byte(bytes[i])
+                i += 1u64
+            }
+        } else {
+            out.push_byte(bytes[i])
+            i += 1u64
+        }
+    }
+
+    out.to_str() ?? input.clone()
+}
+
+/// Appends enabled query parameters to `base_url`.
+pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
+    let has_any = false
+    for p in params {
+        if p.enabled {
+            has_any = true
+            break
+        }
+    }
+    if !has_any {
+        return base_url.clone()
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str(base_url).view_of())
+    let has_query = base_url.contains("?")
+    let first = !has_query
+
+    for p in params {
+        if !p.enabled {
+            continue
+        }
+        if first {
+            out.push_byte(63u8) // '?'
+            first = false
+        } else {
+            out.push_byte(38u8) // '&'
+        }
+        out.push_bytes(std.bytes.of_str(p.key).view_of())
+        out.push_byte(61u8) // '='
+        out.push_bytes(std.bytes.of_str(p.value).view_of())
+    }
+
+    out.to_str() ?? base_url.clone()
+}

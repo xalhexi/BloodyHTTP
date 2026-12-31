@@ -1,0 +1,10 @@
+Package {
+    name: "bloodyhttp.persistence"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "bloodyhttp.core" },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "toml", source: .Blood },
+    ]
+}

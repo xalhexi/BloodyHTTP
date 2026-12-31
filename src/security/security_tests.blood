@@ -1,0 +1,26 @@
+namespace bloodyhttp.security
+
+test "sensitive header detection and redaction" {
+    assert is_sensitive_header("Authorization")
+    assert is_sensitive_header("cookie")
+    assert is_sensitive_header("Set-Cookie")
+    assert is_sensitive_header("X-API-Key")
+    assert !is_sensitive_header("Content-Type")
+
+    let headers: Vec<bloodyhttp.core.KeyValue> = [
+        bloodyhttp.core.KeyValue.new("Authorization", "Bearer secret-token"),
+        bloodyhttp.core.KeyValue.new("Accept", "application/json"),
+        bloodyhttp.core.KeyValue.new("Cookie", "sid=abc"),
+    ]
+    let redacted = redact_headers(headers.view_of())
+    assert redacted[0].value == "[REDACTED]"
+    assert redacted[1].value == "application/json"
+    assert redacted[2].value == "[REDACTED]"
+}
+
+test "https downgrade redirect is rejected by strict policy" {
+    let strict = SecurityPolicy.strict()
+    assert !validate_redirect_scheme("https://api.example.com/a", "http://api.example.com/b", strict)
+    assert validate_redirect_scheme("https://api.example.com/a", "https://api.example.com/b", strict)
+    assert validate_redirect_scheme("http://localhost:8080/a", "https://localhost:8443/b", strict)
+}

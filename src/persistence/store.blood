@@ -1,0 +1,114 @@
+namespace bloodyhttp.persistence
+
+pub struct HistoryStore {
+    priv db: bsqlite.Database,
+}
+
+pub fn HistoryStore.open(db_path: str) -> HistoryStore needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(db_path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS request_history (id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, timestamp_ns INTEGER NOT NULL);"
+    )?
+    HistoryStore { db }
+}
+
+pub fn HistoryStore.record(
+    mut store: HistoryStore,
+    method: str,
+    url: str,
+    status: u16,
+    elapsed_ms: u64,
+    timestamp_ns: i64,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        .Text(std.bytes.of_str(method)),
+        .Text(std.bytes.of_str(url)),
+        .Int(status.to_i64()),
+        .Int(elapsed_ms.to_i64()),
+        .Int(timestamp_ns),
+    ]
+    let _ = store.db.exec_params(
+        "INSERT INTO request_history (method, url, status, elapsed_ms, timestamp_ns) VALUES (?, ?, ?, ?, ?);",
+        params.view_of(),
+    )?
+}
+
+pub fn HistoryStore.list_recent(mut store: HistoryStore, limit: u64) -> Vec<bloodyhttp.core.HistoryRecord> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64())]
+    let rows = store.db.query_params(
+        "SELECT id, method, url, status, elapsed_ms, timestamp_ns FROM request_history ORDER BY id DESC LIMIT ?;",
+        params.view_of(),
+    )?
+    let out: Vec<bloodyhttp.core.HistoryRecord> = []
+    let i: u64 = 0u64
+    while i < rows.rows.len() {
+        if rows.get(i) is .Some(row) {
+            if row.vals.len() >= 6u64 {
+                let id = match row.vals[0u64] {
+                    .Int(v) => v,
+                    _ => 0i64,
+                }
+                let method = match row.vals[1u64] {
+                    .Text(b) => b.view_of().to_str() ?? "",
+                    _ => "",
+                }
+                let url = match row.vals[2u64] {
+                    .Text(b) => b.view_of().to_str() ?? "",
+                    _ => "",
+                }
+                let status = match row.vals[3u64] {
+                    .Int(v) => v.to_u16(),
+                    _ => 0u16,
+                }
+                let elapsed_ms = match row.vals[4u64] {
+                    .Int(v) => v.to_u64(),
+                    _ => 0u64,
+                }
+                let timestamp_ns = match row.vals[5u64] {
+                    .Int(v) => v,
+                    _ => 0i64,
+                }
+                out.push(bloodyhttp.core.HistoryRecord { id, method, url, status, elapsed_ms, timestamp_ns })
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn HistoryStore.clear(mut store: HistoryStore) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = store.db.exec("DELETE FROM request_history;")?
+}
+
+pub fn HistoryStore.close(move store: HistoryStore) needs { std.sys.Fs } {
+    bsqlite.Database.close(move store.db)
+}
+
+pub struct WorkspaceConfig {
+    pub name: str,
+    pub active_env: str,
+}
+
+pub fn load_workspace_config(path: str) -> WorkspaceConfig needs { std.sys.Fs } fails { std.sys.IoError, toml.Error } {
+    let raw = std.sys.Fs.read(path)?
+    let doc_name = toml.parse_bytes(raw.view_of())?
+    let name = match toml.Value.query(move doc_name, "workspace.name")? {
+        .Some(.Str(s)) => s,
+        _ => "default",
+    }
+    let doc_env = toml.parse_bytes(raw.view_of())?
+    let active_env = match toml.Value.query(move doc_env, "workspace.active_env")? {
+        .Some(.Str(s)) => s,
+        _ => "dev",
+    }
+    WorkspaceConfig { name, active_env }
+}
+
+pub fn set_active_env(path: str, env_name: str) needs { std.sys.Fs } fails { std.sys.IoError, toml.EditError } {
+    let raw = std.sys.Fs.read(path)?
+    let text = raw.view_of().to_str() ?? ""
+    let quoted = "\"${env_name}\""
+    let updated = toml.set_value(text, "workspace.active_env", quoted)?
+    std.sys.Fs.write(path, std.bytes.of_str(updated))?
+}

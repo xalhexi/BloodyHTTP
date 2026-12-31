@@ -1,0 +1,171 @@
+namespace bloodyhttp.core
+
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+    Custom(str),
+}
+
+pub fn HttpMethod.to_str(m: HttpMethod) -> str {
+    match m {
+        .Get => "GET",
+        .Post => "POST",
+        .Put => "PUT",
+        .Patch => "PATCH",
+        .Delete => "DELETE",
+        .Head => "HEAD",
+        .Options => "OPTIONS",
+        .Custom(s) => s.clone(),
+    }
+}
+
+pub fn HttpMethod.from_str(raw: str) -> HttpMethod {
+    if raw == "GET" || raw == "get" {
+        .Get
+    } else if raw == "POST" || raw == "post" {
+        .Post
+    } else if raw == "PUT" || raw == "put" {
+        .Put
+    } else if raw == "PATCH" || raw == "patch" {
+        .Patch
+    } else if raw == "DELETE" || raw == "delete" {
+        .Delete
+    } else if raw == "HEAD" || raw == "head" {
+        .Head
+    } else if raw == "OPTIONS" || raw == "options" {
+        .Options
+    } else {
+        .Custom(raw.clone())
+    }
+}
+
+pub fn HttpMethod.has_body(m: HttpMethod) -> bool {
+    match m {
+        .Get => false,
+        .Head => false,
+        .Options => false,
+        _ => true,
+    }
+}
+
+pub struct KeyValue {
+    pub key: str,
+    pub value: str,
+    pub enabled: bool,
+}
+
+pub fn KeyValue.new(key: str, value: str) -> KeyValue {
+    KeyValue { key: key.clone(), value: value.clone(), enabled: true }
+}
+
+pub enum BodySpec {
+    None,
+    Text { content_type: str, body: str },
+    Json(str),
+    Bytes { content_type: str, data: Vec<u8> },
+}
+
+pub enum AuthSpec {
+    None,
+    Bearer(str),
+    Basic { username: str, password: str },
+    ApiKey { header: str, value: str },
+}
+
+@derive(Copy)
+pub struct TimeoutSpec {
+    pub connect_ms: u64,
+    pub headers_ms: u64,
+    pub idle_ms: u64,
+    pub total_ms: u64,
+}
+
+pub fn TimeoutSpec.default() -> TimeoutSpec {
+    TimeoutSpec {
+        connect_ms: 5_000u64,
+        headers_ms: 10_000u64,
+        idle_ms: 10_000u64,
+        total_ms: 30_000u64,
+    }
+}
+
+pub struct RequestSpec {
+    pub id: str,
+    pub name: str,
+    pub method: HttpMethod,
+    pub url: str,
+    pub params: Vec<KeyValue>,
+    pub headers: Vec<KeyValue>,
+    pub auth: AuthSpec,
+    pub body: BodySpec,
+    pub timeout: TimeoutSpec,
+}
+
+pub fn RequestSpec.get(id: str, url: str) -> RequestSpec {
+    RequestSpec {
+        id: id.clone(),
+        name: "Untitled Request",
+        method: .Get,
+        url: url.clone(),
+        params: [],
+        headers: [],
+        auth: .None,
+        body: .None,
+        timeout: TimeoutSpec.default(),
+    }
+}
+
+pub struct ResponseSummary {
+    pub status: u16,
+    pub headers: Vec<KeyValue>,
+    pub body: Vec<u8>,
+    pub elapsed_ms: u64,
+    pub bytes_received: u64,
+}
+
+pub struct HistoryRecord {
+    pub id: i64,
+    pub method: str,
+    pub url: str,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub timestamp_ns: i64,
+}
+
+pub enum WsSessionState {
+    Disconnected,
+    Connecting,
+    Open,
+    Closing,
+    Closed { code: u16, reason: str },
+    Failed(str),
+}
+
+@derive(Copy)
+pub enum WsDirection {
+    Outbound,
+    Inbound,
+    System,
+}
+
+pub struct WsLogEntry {
+    pub seq: u64,
+    pub direction: WsDirection,
+    pub kind: str,
+    pub payload: str,
+    pub timestamp_ns: i64,
+}
+
+pub enum AppEvent {
+    RequestStarted { id: str },
+    RequestFinished { id: str, status: u16, elapsed_ms: u64 },
+    RequestFailed { id: str, error: str },
+    RequestCancelled { id: str },
+    WsStateChanged { session_id: str, state: WsSessionState },
+    WsFrameLogged { session_id: str, entry: WsLogEntry },
+}

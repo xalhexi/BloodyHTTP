@@ -1,0 +1,26 @@
+namespace bloodyhttp
+
+pub fn run_headless_request(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+) -> (bloodyhttp.core.AppEvent, bloodyhttp.core.ResponseSummary) needs { http.Client, std.tasks.Tasks } fails { bloodyhttp.transport.TransportError } {
+    let req_id = spec.id.clone()
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let resolved_spec = bloodyhttp.core.RequestSpec { url: resolved_url, ..spec }
+    let summary = bloodyhttp.transport.execute_http(resolved_spec, policy, cancel)?
+    let ev = bloodyhttp.core.AppEvent.RequestFinished {
+        id: req_id,
+        status: summary.status,
+        elapsed_ms: summary.elapsed_ms,
+    }
+    (ev, summary)
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let _ = bloodyhttp.security.redact_headers([])
+        std.sys.Stdio.write_out("BloodyHTTP Core v0.1.0 (Phase 1 Application Core)\n")?
+    }
+}

@@ -1,0 +1,28 @@
+namespace bloodyhttp.core
+
+test "http method roundtrip and body semantics" {
+    assert HttpMethod.Get.to_str() == "GET"
+    assert !HttpMethod.Get.has_body()
+    assert HttpMethod.Post.has_body()
+    assert HttpMethod.from_str("patch").to_str() == "PATCH"
+    assert HttpMethod.from_str("PROPFIND").to_str() == "PROPFIND"
+}
+
+test "substitute_vars expands known placeholders and preserves unknown" {
+    let vars: Vec<VariableEntry> = [
+        VariableEntry.new("base_url", "https://api.example.com", false),
+        VariableEntry.new("token", "sec-123", true),
+    ]
+    let expanded = substitute_vars("{{base_url}}/v1/users?auth={{ token }}&keep={{missing}}", vars.view_of())
+    assert expanded == "https://api.example.com/v1/users?auth=sec-123&keep={{missing}}"
+}
+
+test "build_url_with_params appends only enabled params" {
+    let params: Vec<KeyValue> = [
+        KeyValue { key: "page", value: "2", enabled: true },
+        KeyValue { key: "debug", value: "1", enabled: false },
+        KeyValue { key: "limit", value: "50", enabled: true },
+    ]
+    assert build_url_with_params("https://example.com/items", params.view_of()) == "https://example.com/items?page=2&limit=50"
+    assert build_url_with_params("https://example.com/items?sort=asc", params.view_of()) == "https://example.com/items?sort=asc&page=2&limit=50"
+}

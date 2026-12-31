@@ -12,4 +12,5 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **M0-07** (`VERIFIED`): **Milestone 0 Baseline & Go/No-Go** — measured release binary sizes (984 KB–1.8 MB) and `persist_proof` median wall (`21.22 ms`) / peak RSS (`6,656 KB`) via `scripts/bench_m0.sh`. **Decision: GO for Phase 1.**
 
 ## Phase 1 — Application Core
-- [ ] **P1-01** (`IN PROGRESS`): Design `src/core/`, `src/transport/`, `src/persistence/`, `src/security/` module boundaries and workspace `package.blood`.
+- [x] **P1-01** (`VERIFIED`): Design and implement `workspace.blood` + `src/core/`, `src/security/`, `src/persistence/`, `src/transport/`, `src/app/` module boundaries with 11 passing unit tests (`bloodw check`, `bloodw test`, `bloodw build bloodyhttp.main`).
+- [ ] **P1-02** (`NOT STARTED`): Implement workspace collection/environment TOML persistence, request/response history redaction integration, and headless event-loop cancellation tests.

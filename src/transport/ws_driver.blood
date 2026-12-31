@@ -1,0 +1,70 @@
+namespace bloodyhttp.transport
+
+/// Bounded WebSocket message log buffer to keep long-lived Socket Lab sessions within memory limits.
+pub struct BoundedWsLog {
+    pub max_entries: u64,
+    pub next_seq: u64,
+    pub entries: Vec<bloodyhttp.core.WsLogEntry>,
+}
+
+pub fn BoundedWsLog.new(max_entries: u64) -> BoundedWsLog {
+    let cap = if max_entries == 0u64 { 1u64 } else { max_entries }
+    BoundedWsLog {
+        max_entries: cap,
+        next_seq: 1u64,
+        entries: [],
+    }
+}
+
+pub fn BoundedWsLog.push(
+    mut log: BoundedWsLog,
+    direction: bloodyhttp.core.WsDirection,
+    kind: str,
+    payload: str,
+    timestamp_ns: i64,
+) -> u64 {
+    let seq = log.next_seq
+    log.next_seq += 1u64
+    if log.entries.len() >= log.max_entries {
+        try {
+            let _ = log.entries.remove(0u64)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+    }
+    log.entries.push(bloodyhttp.core.WsLogEntry {
+        seq,
+        direction,
+        kind: kind.clone(),
+        payload: payload.clone(),
+        timestamp_ns,
+    })
+    seq
+}
+
+pub fn BoundedWsLog.len(log: BoundedWsLog) -> u64 {
+    log.entries.len()
+}
+
+/// Flushes any pending outbound WebSocket bytes from `client` over `fd`.
+pub fn ws_flush_tx(fd: std.os.Fd, mut client: http.WsClient) needs { std.sys.Net } fails { std.sys.IoError } {
+    if client.has_tx() {
+        let n: u64 = 0u64
+        {
+            let view = client.tx_view()
+            n = view.len()
+            std.sys.Net.send(fd, view)?
+        }
+        client.consume_tx(n)
+    }
+}
+
+/// Maps `http.WsPhase` to core's UI-independent `WsSessionState`.
+pub fn ws_phase_to_state(phase: http.WsPhase) -> bloodyhttp.core.WsSessionState {
+    match phase {
+        .Handshaking => .Connecting,
+        .Open => .Open,
+        .Closing => .Closing,
+        .Closed => .Closed { code: 1000u16, reason: "" },
+    }
+}

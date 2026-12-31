@@ -1,0 +1,56 @@
+namespace bloodyhttp.persistence
+
+test "history store records, lists recent, and clears" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/bloodyhttp_p1_persist_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        {
+            let store = HistoryStore.open(db_path)?
+            defer store.close()
+            store.record("GET", "https://api.example.com/1", 200u16, 12u64, 1000i64)?
+            store.record("POST", "https://api.example.com/2", 201u16, 25u64, 2000i64)?
+
+            let recent = store.list_recent(10u64)?
+            assert recent.len() == 2u64
+            assert recent[0].method == "POST"
+            assert recent[0].status == 201u16
+            assert recent[1].method == "GET"
+        }
+
+        {
+            let store2 = HistoryStore.open(db_path)?
+            defer store2.close()
+            let recent2 = store2.list_recent(1u64)?
+            assert recent2.len() == 1u64
+            assert recent2[0].url == "https://api.example.com/2"
+            store2.clear()?
+            let empty = store2.list_recent(10u64)?
+            assert empty.len() == 0u64
+        }
+    }
+}
+
+test "workspace toml config loads and edits active_env preserving comments" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/bloodyhttp_p1_persist_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let toml_path = "${dir}/workspace.toml"
+        let initial = "# BloodyHTTP\n[workspace]\nname = \"core-test\" # keep\nactive_env = \"dev\"\n"
+        std.sys.Fs.write(toml_path, std.bytes.of_str(initial))?
+
+        let cfg1 = load_workspace_config(toml_path)?
+        assert cfg1.name == "core-test"
+        assert cfg1.active_env == "dev"
+
+        set_active_env(toml_path, "prod")?
+        let cfg2 = load_workspace_config(toml_path)?
+        assert cfg2.active_env == "prod"
+
+        let raw_after = std.sys.Fs.read(toml_path)?
+        let text_after = raw_after.view_of().to_str() ?? ""
+        assert text_after.contains("# keep")
+    }
+}

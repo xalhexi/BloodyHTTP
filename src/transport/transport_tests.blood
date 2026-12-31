@@ -1,0 +1,62 @@
+namespace bloodyhttp.transport
+
+test "execute_http executes stubbed get and post requests" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/users", 200u16, r#"{"users":["alice"]}"#)
+        http.ClientStubCtrl.on_post("/users", 201u16, r#"{"created":true}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let tok = src.token()
+
+        let get_spec = bloodyhttp.core.RequestSpec.get("req-1", "https://api.example.com/users")
+        let resp = execute_http(get_spec, bloodyhttp.security.SecurityPolicy.strict(), tok)?
+        assert resp.status == 200u16
+        assert resp.bytes_received > 0u64
+
+        let post_spec = bloodyhttp.core.RequestSpec {
+            id: "req-2",
+            name: "Create User",
+            method: .Post,
+            url: "https://api.example.com/users",
+            params: [bloodyhttp.core.KeyValue.new("role", "admin")],
+            headers: [],
+            auth: .Bearer("tok-123"),
+            body: .Json(r#"{"name":"bob"}"#),
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let post_resp = execute_http(post_spec, bloodyhttp.security.SecurityPolicy.strict(), tok)?
+        assert post_resp.status == 201u16
+    }
+}
+
+test "execute_http short-circuits when cancelled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        src.cancel()
+
+        let spec = bloodyhttp.core.RequestSpec.get("req-cancel", "https://api.example.com/slow")
+        let cancelled = try {
+            let _ = execute_http(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+            false
+        } catch {
+            TransportError.Cancelled => true,
+            _ => false,
+        }
+        assert cancelled
+    }
+}
+
+test "bounded ws log evicts oldest entries at capacity" {
+    let log = BoundedWsLog.new(2u64)
+    let _ = log.push(.Outbound, "text", "msg1", 10i64)
+    let _ = log.push(.Inbound, "text", "msg2", 20i64)
+    let _ = log.push(.Inbound, "text", "msg3", 30i64)
+
+    assert log.len() == 2u64
+    assert log.entries[0].seq == 2u64
+    assert log.entries[0].payload == "msg2"
+    assert log.entries[1].seq == 3u64
+    assert log.entries[1].payload == "msg3"
+}

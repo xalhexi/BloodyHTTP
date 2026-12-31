@@ -1,0 +1,11 @@
+Package {
+    name: "bloodyhttp.transport"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "bloodyhttp.core" },
+        Dep { name: "bloodyhttp.security" },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+    ]
+}

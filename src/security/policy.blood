@@ -1,0 +1,102 @@
+namespace bloodyhttp.security
+
+@derive(Copy)
+pub struct SecurityPolicy {
+    pub allow_https_downgrade: bool,
+    pub strip_sensitive_cross_origin: bool,
+    pub allow_private_ips: bool,
+    pub max_response_bytes: u64,
+}
+
+pub fn SecurityPolicy.strict() -> SecurityPolicy {
+    SecurityPolicy {
+        allow_https_downgrade: false,
+        strip_sensitive_cross_origin: true,
+        allow_private_ips: false,
+        max_response_bytes: 16_777_216u64,
+    }
+}
+
+pub fn SecurityPolicy.local_dev() -> SecurityPolicy {
+    SecurityPolicy {
+        allow_https_downgrade: false,
+        strip_sensitive_cross_origin: true,
+        allow_private_ips: true,
+        max_response_bytes: 16_777_216u64,
+    }
+}
+
+priv fn ascii_lower_eq(a: str, lower_b: str) -> bool {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(lower_b)
+    if ab.len() != bb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ab.len() {
+        let ch = ab[i]
+        let lower_ch = if ch >= 65u8 && ch <= 90u8 { ch + 32u8 } else { ch }
+        if lower_ch != bb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns true when a header name carries credentials or session secrets.
+pub fn is_sensitive_header(name: str) -> bool {
+    let trimmed = name.trim()
+    ascii_lower_eq(trimmed, "authorization")
+        || ascii_lower_eq(trimmed, "cookie")
+        || ascii_lower_eq(trimmed, "set-cookie")
+        || ascii_lower_eq(trimmed, "proxy-authorization")
+        || ascii_lower_eq(trimmed, "x-api-key")
+}
+
+/// Masks sensitive header values for logs, history, and crash dumps.
+pub fn redact_header_value(name: str, value: str) -> str {
+    if is_sensitive_header(name) {
+        "[REDACTED]"
+    } else {
+        value.clone()
+    }
+}
+
+/// Returns a copy of `headers` with sensitive header values replaced by `[REDACTED]`.
+pub fn redact_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
+    [
+        bloodyhttp.core.KeyValue {
+            key: h.key.clone(),
+            value: redact_header_value(h.key, h.value),
+            enabled: h.enabled,
+        }
+        for h in headers
+    ]
+}
+
+/// Extracts the lowercase URL scheme prefix before `://`, or empty string if absent.
+pub fn extract_scheme(url: str) -> str {
+    if url.starts_with("https://") || url.starts_with("HTTPS://") {
+        "https"
+    } else if url.starts_with("http://") || url.starts_with("HTTP://") {
+        "http"
+    } else if url.starts_with("wss://") || url.starts_with("WSS://") {
+        "wss"
+    } else if url.starts_with("ws://") || url.starts_with("WS://") {
+        "ws"
+    } else {
+        ""
+    }
+}
+
+/// Rejects HTTPS -> HTTP downgrades unless explicitly permitted by `policy`.
+pub fn validate_redirect_scheme(from_url: str, to_url: str, policy: SecurityPolicy) -> bool {
+    let from_scheme = extract_scheme(from_url)
+    let to_scheme = extract_scheme(to_url)
+    if from_scheme == "https" && to_scheme == "http" && !policy.allow_https_downgrade {
+        false
+    } else {
+        true
+    }
+}

@@ -3,7 +3,7 @@
 | Phase | Name | Status | Exit Criteria |
 |---|---|---|---|
 | **0** | Technical Proof | `VERIFIED` | Prototypes A (HTTP), B (HTTPS/TLS), C (WebSocket), D (SQLite + TOML) all compile, pass local tests, and have documented limits & baseline metrics |
-| **1** | Application Core | `IN PROGRESS` | Headless `core/` + `transport/` + `persistence/` models, cancellation, event loop, independent of UI |
+| **1** | Application Core | `IN PROGRESS` | Headless `core/` + `transport/` + `persistence/` + `security/` models, cancellation, event loop, independent of UI (`P1-01` verified) |
 | **2** | HTTP Studio | `NOT STARTED` | Full HTTP methods, params/headers/auth/body, response inspector |
 | **3** | Socket Lab | `NOT STARTED` | Multi-tab `ws://`/`wss://`, message timeline, filter/search, ping/pong, bounded buffers |
 | **4** | Workspace & Collections | `NOT STARTED` | Git-friendly TOML collections, environments, variables, SQLite history, cURL/Postman import |

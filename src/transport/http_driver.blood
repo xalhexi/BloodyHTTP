@@ -1,0 +1,142 @@
+namespace bloodyhttp.transport
+
+pub enum TransportError {
+    Cancelled,
+    InvalidHeader(str),
+    Http(str),
+    SecurityBlocked(str),
+}
+
+priv fn build_client_request(
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+) -> http.ClientRequest fails { TransportError } {
+    let full_url = bloodyhttp.core.build_url_with_params(spec.url, spec.params.view_of())
+    let req = match spec.method {
+        .Get => http.ClientRequest.get(full_url),
+        .Post => http.ClientRequest.post(full_url),
+        .Put => http.ClientRequest.put(full_url),
+        .Patch => http.ClientRequest.patch(full_url),
+        .Delete => http.ClientRequest.delete(full_url),
+        .Head => http.ClientRequest.head(full_url),
+        .Options => http.ClientRequest.new(.Options, full_url),
+        .Custom(_) => fail .InvalidHeader("custom HTTP method not supported"),
+    }
+
+    for h in spec.headers {
+        if !h.enabled {
+            continue
+        }
+        req = try {
+            req.with_added_header(h.key, h.value)?
+        } catch {
+            e => fail .InvalidHeader("${e}")
+        }
+    }
+
+    req = match spec.auth {
+        .None => req,
+        .Bearer(token) => try {
+            req.with_bearer(token)?
+        } catch {
+            e => fail .InvalidHeader("${e}")
+        },
+        .ApiKey { header, value } => try {
+            req.with_header(header, value)?
+        } catch {
+            e => fail .InvalidHeader("${e}")
+        },
+        .Basic { username, password } => {
+            let raw = "${username}:${password}"
+            let encoded = std.enc.base64_str(std.bytes.of_str(raw).view_of(), .Standard)
+            try {
+                req.with_header("Authorization", "Basic ${encoded}")?
+            } catch {
+                e => fail .InvalidHeader("${e}")
+            }
+        }
+    }
+
+    req = match spec.body {
+        .None => req,
+        .Json(json) => req.with_json_body(json),
+        .Text { content_type, body } => {
+            let r1 = req.with_text_body(body)
+            try {
+                r1.with_header("Content-Type", content_type)?
+            } catch {
+                e => fail .InvalidHeader("${e}")
+            }
+        }
+        .Bytes { content_type, data } => {
+            let r1 = req.with_bytes_body(data.clone())
+            try {
+                r1.with_header("Content-Type", content_type)?
+            } catch {
+                e => fail .InvalidHeader("${e}")
+            }
+        }
+    }
+
+    req
+        .with_timeout(http.ClientTimeout {
+            connect_ms: spec.timeout.connect_ms,
+            headers_ms: spec.timeout.headers_ms,
+            idle_ms: spec.timeout.idle_ms,
+            total_ms: spec.timeout.total_ms,
+        })
+        .with_max_response_bytes(policy.max_response_bytes)
+}
+
+/// Executes an HTTP/HTTPS `RequestSpec` with cancellation and security policy enforcement.
+pub fn execute_http(
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+) -> bloodyhttp.core.ResponseSummary needs { http.Client, std.tasks.Tasks } fails { TransportError } {
+    if cancel.is_cancelled() {
+        fail .Cancelled
+    }
+
+    let req = build_client_request(spec, policy)?
+    let start_ns = std.perf.now_ns()
+
+    let resp = try {
+        http.Client.execute(req)?
+    } catch {
+        e => {
+            if cancel.is_cancelled() {
+                fail .Cancelled
+            }
+            fail .Http(e.describe())
+        }
+    }
+
+    if cancel.is_cancelled() {
+        fail .Cancelled
+    }
+
+    let end_ns = std.perf.now_ns()
+    let elapsed_ns = if end_ns >= start_ns { end_ns - start_ns } else { 0u64 }
+    let elapsed_ms = elapsed_ns / 1_000_000u64
+
+    let body_bytes = resp.bytes()
+    let body_vec: Vec<u8> = []
+    for b in body_bytes {
+        body_vec.push(b)
+    }
+
+    let resp_headers: Vec<bloodyhttp.core.KeyValue> = []
+    for entry in resp.headers.entries() {
+        let hdr_val = entry.value.view_of().to_str() ?? ""
+        resp_headers.push(bloodyhttp.core.KeyValue.new(entry.name.clone(), hdr_val))
+    }
+
+    bloodyhttp.core.ResponseSummary {
+        status: resp.status,
+        headers: resp_headers,
+        bytes_received: body_vec.len(),
+        body: body_vec,
+        elapsed_ms,
+    }
+}
