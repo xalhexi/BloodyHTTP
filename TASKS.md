@@ -16,4 +16,5 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P1-02** (`VERIFIED`): Implement workspace collection/environment TOML persistence (secret stripping), SQLite request/response history redaction integration, and headless event-loop cancellation/error tests (`16/16` passing unit tests).
 
 ## Phase 2 — HTTP Studio
-- [ ] **P2-01** (`NOT STARTED`): Implement HTTP Studio request builder state, auth/body editors, and response inspector formatting/search helpers (headless + UI-ready models).
+- [x] **P2-01** (`VERIFIED`): Implement HTTP Studio request builder state (`HttpStudioDraft`), auth/body editors, and response inspector (`ResponseInspector`, JSON pretty-printer, case-insensitive search, byte-size/status helpers) in `src/core/studio.blood` + `src/core/studio_tests.blood` (`19/19` tests passing).
+- [ ] **P2-02** (`NOT STARTED`): Build `pkg/ui` native HTTP Studio shell (or verify `pkg/ui` Linux build & headless studio controller integration) with full method/params/headers/auth/body/response inspector wiring.

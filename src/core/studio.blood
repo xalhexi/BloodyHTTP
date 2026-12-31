@@ -1,0 +1,408 @@
+namespace bloodyhttp.core
+
+@derive(Copy)
+pub enum RequestTab {
+    Params,
+    Headers,
+    Auth,
+    Body,
+    Settings,
+}
+
+@derive(Copy)
+pub enum AuthKind {
+    None,
+    Bearer,
+    Basic,
+    ApiKey,
+}
+
+@derive(Copy)
+pub enum BodyKind {
+    None,
+    Json,
+    Text,
+}
+
+@derive(Copy)
+pub enum InspectorTab {
+    Pretty,
+    Raw,
+    Headers,
+    Summary,
+}
+
+pub struct HttpStudioDraft {
+    pub id: str,
+    pub name: str,
+    pub method: HttpMethod,
+    pub url: str,
+    pub active_tab: RequestTab,
+    pub params: Vec<KeyValue>,
+    pub headers: Vec<KeyValue>,
+    pub auth_kind: AuthKind,
+    pub bearer_token: str,
+    pub basic_user: str,
+    pub basic_pass: str,
+    pub api_key_header: str,
+    pub api_key_value: str,
+    pub body_kind: BodyKind,
+    pub body_text: str,
+    pub content_type: str,
+    pub timeout: TimeoutSpec,
+    pub dirty: bool,
+}
+
+pub fn HttpStudioDraft.new(id: str, url: str) -> HttpStudioDraft {
+    HttpStudioDraft {
+        id: id.clone(),
+        name: "Untitled Request",
+        method: .Get,
+        url: url.clone(),
+        active_tab: .Params,
+        params: [],
+        headers: [],
+        auth_kind: .None,
+        bearer_token: "",
+        basic_user: "",
+        basic_pass: "",
+        api_key_header: "X-API-Key",
+        api_key_value: "",
+        body_kind: .None,
+        body_text: "",
+        content_type: "text/plain",
+        timeout: TimeoutSpec.default(),
+        dirty: false,
+    }
+}
+
+pub fn HttpStudioDraft.set_method(mut draft: HttpStudioDraft, move method: HttpMethod) {
+    draft.method = method
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.set_url(mut draft: HttpStudioDraft, url: str) {
+    draft.url = url.clone()
+    draft.dirty = true
+}
+
+priv fn upsert_kv(mut list: Vec<KeyValue>, key: str, value: str, enabled: bool) {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i].key == key {
+            list[i].value = value.clone()
+            list[i].enabled = enabled
+            return
+        }
+        i += 1u64
+    }
+    list.push(KeyValue { key: key.clone(), value: value.clone(), enabled })
+}
+
+priv fn toggle_kv(mut list: Vec<KeyValue>, index: u64) {
+    if index < list.len() {
+        list[index].enabled = !list[index].enabled
+    }
+}
+
+priv fn remove_kv(mut list: Vec<KeyValue>, index: u64) {
+    if index < list.len() {
+        try {
+            let _ = list.remove(index)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+    }
+}
+
+pub fn HttpStudioDraft.upsert_param(mut draft: HttpStudioDraft, key: str, value: str, enabled: bool) {
+    upsert_kv(mut draft.params, key, value, enabled)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.toggle_param(mut draft: HttpStudioDraft, index: u64) {
+    toggle_kv(mut draft.params, index)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.remove_param(mut draft: HttpStudioDraft, index: u64) {
+    remove_kv(mut draft.params, index)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.upsert_header(mut draft: HttpStudioDraft, key: str, value: str, enabled: bool) {
+    upsert_kv(mut draft.headers, key, value, enabled)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.toggle_header(mut draft: HttpStudioDraft, index: u64) {
+    toggle_kv(mut draft.headers, index)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.remove_header(mut draft: HttpStudioDraft, index: u64) {
+    remove_kv(mut draft.headers, index)
+    draft.dirty = true
+}
+
+pub fn HttpStudioDraft.to_request_spec(draft: HttpStudioDraft) -> RequestSpec {
+    let params: Vec<KeyValue> = [
+        KeyValue { key: p.key.clone(), value: p.value.clone(), enabled: p.enabled }
+        for p in draft.params
+    ]
+    let headers: Vec<KeyValue> = [
+        KeyValue { key: h.key.clone(), value: h.value.clone(), enabled: h.enabled }
+        for h in draft.headers
+    ]
+    let auth = match draft.auth_kind {
+        .None => AuthSpec.None,
+        .Bearer => AuthSpec.Bearer(draft.bearer_token.clone()),
+        .Basic => AuthSpec.Basic {
+            username: draft.basic_user.clone(),
+            password: draft.basic_pass.clone(),
+        },
+        .ApiKey => AuthSpec.ApiKey {
+            header: draft.api_key_header.clone(),
+            value: draft.api_key_value.clone(),
+        },
+    }
+    let body = match draft.body_kind {
+        .None => BodySpec.None,
+        .Json => BodySpec.Json(draft.body_text.clone()),
+        .Text => BodySpec.Text {
+            content_type: draft.content_type.clone(),
+            body: draft.body_text.clone(),
+        },
+    }
+    let method = match draft.method {
+        .Get => HttpMethod.Get,
+        .Post => HttpMethod.Post,
+        .Put => HttpMethod.Put,
+        .Patch => HttpMethod.Patch,
+        .Delete => HttpMethod.Delete,
+        .Head => HttpMethod.Head,
+        .Options => HttpMethod.Options,
+        .Custom(s) => HttpMethod.Custom(s.clone()),
+    }
+    RequestSpec {
+        id: draft.id.clone(),
+        name: draft.name.clone(),
+        method,
+        url: draft.url.clone(),
+        params,
+        headers,
+        auth,
+        body,
+        timeout: draft.timeout,
+    }
+}
+
+pub fn status_reason(status: u16) -> str {
+    if status == 200u16 { "OK" }
+    else if status == 201u16 { "Created" }
+    else if status == 202u16 { "Accepted" }
+    else if status == 204u16 { "No Content" }
+    else if status == 301u16 { "Moved Permanently" }
+    else if status == 302u16 { "Found" }
+    else if status == 304u16 { "Not Modified" }
+    else if status == 400u16 { "Bad Request" }
+    else if status == 401u16 { "Unauthorized" }
+    else if status == 403u16 { "Forbidden" }
+    else if status == 404u16 { "Not Found" }
+    else if status == 409u16 { "Conflict" }
+    else if status == 422u16 { "Unprocessable Entity" }
+    else if status == 429u16 { "Too Many Requests" }
+    else if status == 500u16 { "Internal Server Error" }
+    else if status == 502u16 { "Bad Gateway" }
+    else if status == 503u16 { "Service Unavailable" }
+    else if status == 504u16 { "Gateway Timeout" }
+    else { "" }
+}
+
+pub fn format_byte_size(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        "${bytes} B"
+    } else if bytes < 1_048_576u64 {
+        let whole = bytes / 1024u64
+        let tenths = ((bytes % 1024u64) * 10u64) / 1024u64
+        "${whole}.${tenths} KB"
+    } else {
+        let whole = bytes / 1_048_576u64
+        let tenths = ((bytes % 1_048_576u64) * 10u64) / 1_048_576u64
+        "${whole}.${tenths} MB"
+    }
+}
+
+priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    let i: u64 = 0u64
+    while i < depth {
+        out.push_byte(32u8)
+        out.push_byte(32u8)
+        i += 1u64
+    }
+}
+
+/// Pretty-prints JSON objects/arrays with 2-space indentation.
+/// Returns `(formatted, true)` for JSON object/array inputs, else `(raw, false)`.
+pub fn format_json_pretty(raw: str) -> (str, bool) {
+    let trimmed = raw.trim()
+    let bytes = std.bytes.of_str(trimmed)
+    if bytes.len() == 0u64 {
+        return (raw.clone(), false)
+    }
+    let first = bytes[0]
+    if first != 123u8 && first != 91u8 {
+        return (raw.clone(), false)
+    }
+
+    let out = std.bytes.Bytes.new()
+    let depth: u64 = 0u64
+    let in_string = false
+    let escaped = false
+    let i: u64 = 0u64
+
+    while i < bytes.len() {
+        let ch = bytes[i]
+        if in_string {
+            out.push_byte(ch)
+            if escaped {
+                escaped = false
+            } else if ch == 92u8 {
+                escaped = true
+            } else if ch == 34u8 {
+                in_string = false
+            }
+        } else {
+            if ch == 34u8 {
+                in_string = true
+                out.push_byte(ch)
+            } else if ch == 123u8 || ch == 91u8 {
+                out.push_byte(ch)
+                depth += 1u64
+                out.push_byte(10u8)
+                push_indent(mut out, depth)
+            } else if ch == 125u8 || ch == 93u8 {
+                if depth > 0u64 {
+                    depth -= 1u64
+                }
+                out.push_byte(10u8)
+                push_indent(mut out, depth)
+                out.push_byte(ch)
+            } else if ch == 44u8 {
+                out.push_byte(ch)
+                out.push_byte(10u8)
+                push_indent(mut out, depth)
+            } else if ch == 58u8 {
+                out.push_byte(58u8)
+                out.push_byte(32u8)
+            } else if ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8 {
+                // Skip insignificant whitespace outside strings
+            } else {
+                out.push_byte(ch)
+            }
+        }
+        i += 1u64
+    }
+
+    if in_string || depth != 0u64 {
+        return (raw.clone(), false)
+    }
+    (out.to_str() ?? raw.clone(), true)
+}
+
+priv fn contains_ascii_ci(haystack: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 {
+        return true
+    }
+    if nb.len() > hb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let limit = hb.len() - nb.len()
+    while i <= limit {
+        let j: u64 = 0u64
+        let matched = true
+        while j < nb.len() {
+            let a = hb[i + j]
+            let b = nb[j]
+            let la = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if la != lb {
+                matched = false
+                break
+            }
+            j += 1u64
+        }
+        if matched {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub struct ResponseInspector {
+    pub status: u16,
+    pub status_text: str,
+    pub elapsed_ms: u64,
+    pub bytes_received: u64,
+    pub headers: Vec<KeyValue>,
+    pub raw_text: str,
+    pub pretty_text: str,
+    pub is_json: bool,
+    pub active_tab: InspectorTab,
+    pub search_query: str,
+    pub match_lines: Vec<u64>,
+}
+
+pub fn ResponseInspector.from_summary(summary: ResponseSummary) -> ResponseInspector {
+    let raw_text = summary.body.view_of().to_str() ?? "<binary>"
+    let (pretty_text, is_json) = format_json_pretty(raw_text)
+    let headers: Vec<KeyValue> = [
+        KeyValue { key: h.key.clone(), value: h.value.clone(), enabled: h.enabled }
+        for h in summary.headers
+    ]
+    ResponseInspector {
+        status: summary.status,
+        status_text: status_reason(summary.status),
+        elapsed_ms: summary.elapsed_ms,
+        bytes_received: summary.bytes_received,
+        headers,
+        raw_text,
+        pretty_text,
+        is_json,
+        active_tab: .Pretty,
+        search_query: "",
+        match_lines: [],
+    }
+}
+
+pub fn ResponseInspector.set_search(mut insp: ResponseInspector, query: str) {
+    insp.search_query = query.clone()
+    insp.match_lines = []
+    let trimmed = query.trim()
+    if trimmed.len() == 0u64 {
+        return
+    }
+    let source = match insp.active_tab {
+        .Raw => insp.raw_text,
+        _ => insp.pretty_text,
+    }
+    let bytes = std.bytes.of_str(source)
+    let line_no: u64 = 1u64
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == 10u8 {
+            let line = source[line_start..i]
+            if contains_ascii_ci(line, trimmed) {
+                insp.match_lines.push(line_no)
+            }
+            line_no += 1u64
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+}

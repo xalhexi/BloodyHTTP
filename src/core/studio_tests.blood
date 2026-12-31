@@ -1,0 +1,73 @@
+namespace bloodyhttp.core
+
+test "http studio draft builds request spec with params, headers, auth, and json body" {
+    let draft = HttpStudioDraft.new("req-studio-1", "https://api.example.com/v1/items")
+    assert !draft.dirty
+
+    draft.set_method(.Post)
+    draft.upsert_param("limit", "25", true)
+    draft.upsert_param("debug", "1", true)
+    draft.toggle_param(1u64)
+    draft.upsert_header("Accept", "application/json", true)
+    draft.auth_kind = .Bearer
+    draft.bearer_token = "tok-abc"
+    draft.body_kind = .Json
+    draft.body_text = r#"{"name":"widget"}"#
+
+    assert draft.dirty
+    let spec = draft.to_request_spec()
+    assert spec.method.to_str() == "POST"
+    assert spec.params.len() == 2u64
+    assert spec.params[0].enabled
+    assert !spec.params[1].enabled
+
+    let auth_ok = match spec.auth {
+        .Bearer(t) => t == "tok-abc",
+        _ => false,
+    }
+    assert auth_ok
+
+    let body_ok = match spec.body {
+        .Json(j) => j == r#"{"name":"widget"}"#,
+        _ => false,
+    }
+    assert body_ok
+}
+
+test "response inspector pretty-prints json and searches lines case-insensitively" {
+    let json_bytes = std.bytes.of_str(r#"{"ok":true,"user":{"name":"Ada","role":"Admin"}}"#)
+    let summary = ResponseSummary {
+        status: 200u16,
+        headers: [KeyValue.new("Content-Type", "application/json")],
+        body: json_bytes,
+        elapsed_ms: 18u64,
+        bytes_received: 47u64,
+    }
+
+    let insp = ResponseInspector.from_summary(summary)
+    assert insp.status == 200u16
+    assert insp.status_text == "OK"
+    assert insp.is_json
+    assert insp.pretty_text.contains("\n  \"user\": {\n")
+
+    insp.set_search("admin")
+    assert insp.match_lines.len() == 1u64
+    assert insp.match_lines[0] == 5u64
+}
+
+test "format_byte_size and non-json response inspector fallback" {
+    assert format_byte_size(512u64) == "512 B"
+    assert format_byte_size(2560u64) == "2.5 KB"
+
+    let summary = ResponseSummary {
+        status: 404u16,
+        headers: [],
+        body: std.bytes.of_str("Not found"),
+        elapsed_ms: 5u64,
+        bytes_received: 9u64,
+    }
+    let insp = ResponseInspector.from_summary(summary)
+    assert insp.status_text == "Not Found"
+    assert !insp.is_json
+    assert insp.pretty_text == "Not found"
+}
