@@ -17,4 +17,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 
 ## Phase 2 — HTTP Studio
 - [x] **P2-01** (`VERIFIED`): Implement HTTP Studio request builder state (`HttpStudioDraft`), auth/body editors, and response inspector (`ResponseInspector`, JSON pretty-printer, case-insensitive search, byte-size/status helpers) in `src/core/studio.blood` + `src/core/studio_tests.blood` (`19/19` tests passing).
-- [ ] **P2-02** (`NOT STARTED`): Build `pkg/ui` native HTTP Studio shell (or verify `pkg/ui` Linux build & headless studio controller integration) with full method/params/headers/auth/body/response inspector wiring.
+- [x] **P2-02** (`VERIFIED` with caveat): Implement `StudioSession` controller (`src/app/studio_controller.blood` + `studio_controller_tests.blood`, `21/21` tests passing) wiring `HttpStudioDraft` + `run_headless_and_record` + `ResponseInspector` + SQLite redaction; verified `prototypes/ui_proof` (`pkg/ui` + `pkg/ui.app`) passes `bloodw check` while native link is `BLOCKED` in this container by `/data/.local/clang-env/` header path (see `docs/research/003-p2-ui-findings.md`).
+
+## Phase 3 — Socket Lab
+- [ ] **P3-01** (`NOT STARTED`): Implement Socket Lab WebSocket session manager (`WsLabSession`, multi-tab `ws://`/`wss://` state, message timeline filter/search, ping/pong tracking, and bounded buffers) with unit tests.

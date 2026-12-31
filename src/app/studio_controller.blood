@@ -1,0 +1,78 @@
+namespace bloodyhttp
+
+/// Coordinates an active HTTP Studio tab: draft state, environment variables,
+/// transport execution, redacted SQLite history, and response inspector state.
+pub struct StudioSession {
+    pub draft: bloodyhttp.core.HttpStudioDraft,
+    pub active_env: str,
+    pub vars: Vec<bloodyhttp.core.VariableEntry>,
+    pub policy: bloodyhttp.security.SecurityPolicy,
+    pub inspector: Option<bloodyhttp.core.ResponseInspector>,
+    pub last_error: Option<str>,
+    pub in_flight: bool,
+}
+
+pub fn StudioSession.new(
+    id: str,
+    url: str,
+    policy: bloodyhttp.security.SecurityPolicy,
+) -> StudioSession {
+    StudioSession {
+        draft: bloodyhttp.core.HttpStudioDraft.new(id, url),
+        active_env: "dev",
+        vars: [],
+        policy,
+        inspector: .None,
+        last_error: .None,
+        in_flight: false,
+    }
+}
+
+pub fn StudioSession.set_env(
+    mut sess: StudioSession,
+    env_name: str,
+    move vars: Vec<bloodyhttp.core.VariableEntry>,
+) {
+    sess.active_env = env_name.clone()
+    sess.vars = vars
+}
+
+pub fn StudioSession.send(
+    mut sess: StudioSession,
+    cancel: std.tasks.CancelToken,
+    mut store: bloodyhttp.persistence.HistoryStore,
+    timestamp_ns: i64,
+) -> bloodyhttp.core.AppEvent needs { http.Client, std.tasks.Tasks, std.sys.Fs } fails { bsqlite.Error } {
+    sess.in_flight = true
+    sess.last_error = .None
+
+    let spec = sess.draft.to_request_spec()
+    let outcome = run_headless_and_record(
+        move spec,
+        sess.vars.view_of(),
+        sess.policy,
+        cancel,
+        mut store,
+        timestamp_ns,
+    )?
+    sess.in_flight = false
+
+    match outcome {
+        .Completed { event, summary } => {
+            sess.inspector = .Some(bloodyhttp.core.ResponseInspector.from_summary(summary))
+            event
+        }
+        .Cancelled(ev) => {
+            sess.last_error = .Some("Request cancelled")
+            ev
+        }
+        .Failed(ev) => {
+            let err_msg = match ev {
+                .RequestFailed { error, .. } => error.clone(),
+                _ => "Request failed",
+            }
+            sess.last_error = .Some(err_msg)
+            ev
+        }
+    }
+}

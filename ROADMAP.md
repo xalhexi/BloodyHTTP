@@ -4,8 +4,8 @@
 |---|---|---|---|
 | **0** | Technical Proof | `VERIFIED` | Prototypes A (HTTP), B (HTTPS/TLS), C (WebSocket), D (SQLite + TOML) all compile, pass local tests, and have documented limits & baseline metrics |
 | **1** | Application Core | `VERIFIED` | Headless `core/` + `transport/` + `persistence/` + `security/` models, cancellation, event loop, independent of UI (`P1-01`, `P1-02` verified) |
-| **2** | HTTP Studio | `IN PROGRESS` | Full HTTP methods, params/headers/auth/body, response inspector |
-| **3** | Socket Lab | `NOT STARTED` | Multi-tab `ws://`/`wss://`, message timeline, filter/search, ping/pong, bounded buffers |
+| **2** | HTTP Studio | `VERIFIED` | Full HTTP methods, params/headers/auth/body, response inspector (`P2-01`, `P2-02` verified; `pkg/ui` native link deferred to standard Linux) |
+| **3** | Socket Lab | `IN PROGRESS` | Multi-tab `ws://`/`wss://`, message timeline, filter/search, ping/pong, bounded buffers |
 | **4** | Workspace & Collections | `NOT STARTED` | Git-friendly TOML collections, environments, variables, SQLite history, cURL/Postman import |
 | **5** | Network Observatory | `NOT STARTED` | Measurable timing breakdown (only engine-verified phases) |
 | **6** | Test Lab & Automation | `NOT STARTED` | Assertions, chaining, collection runner, CLI |

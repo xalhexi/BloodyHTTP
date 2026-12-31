@@ -1,0 +1,77 @@
+namespace bloodyhttp
+
+test "studio session sends request, populates inspector, and records redacted history" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/orders", 201u16, r#"{"order_id":42,"status":"created"}"#)
+
+        let dir = "/tmp/bloodyhttp_p2_studio_ctrl"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        let store = bloodyhttp.persistence.HistoryStore.open(db_path)?
+        defer store.close()
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let sess = StudioSession.new("tab-1", "{{api}}/v1/orders", bloodyhttp.security.SecurityPolicy.strict())
+        let env_vars: Vec<bloodyhttp.core.VariableEntry> = [
+            bloodyhttp.core.VariableEntry.new("api", "https://shop.example.com", false),
+        ]
+        sess.set_env("staging", move env_vars)
+        sess.draft.set_method(.Post)
+        sess.draft.upsert_header("Authorization", "Bearer top-secret", true)
+        sess.draft.body_kind = .Json
+        sess.draft.body_text = r#"{"sku":"A1"}"#
+
+        let ev = sess.send(src.token(), mut store, 9999i64)?
+        assert !sess.in_flight
+        assert sess.last_error is .None
+
+        let finished_ok = match ev {
+            .RequestFinished { status, .. } => status == 201u16,
+            _ => false,
+        }
+        assert finished_ok
+
+        let insp_ok = match sess.inspector {
+            .Some(insp) => insp.status == 201u16 && insp.is_json && insp.pretty_text.contains("\"order_id\": 42"),
+            _ => false,
+        }
+        assert insp_ok
+
+        let recent = store.list_recent(5u64)?
+        assert recent.len() == 1u64
+        assert recent[0].url == "https://shop.example.com/v1/orders"
+        let hdrs_ok = match store.get_redacted_headers(recent[0].id)? {
+            .Some((req_h, _)) => req_h.contains("[REDACTED]") && !req_h.contains("top-secret"),
+            .None => false,
+        }
+        assert hdrs_ok
+    }
+}
+
+test "studio session records cancellation state cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let dir = "/tmp/bloodyhttp_p2_studio_ctrl_cancel"
+        std.sys.Fs.make_dir_all(dir)?
+        let db_path = "${dir}/history.db"
+        let _ = std.sys.Fs.remove(db_path) ?? ()
+
+        let store = bloodyhttp.persistence.HistoryStore.open(db_path)?
+        defer store.close()
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        src.cancel()
+
+        let sess = StudioSession.new("tab-cancel", "https://shop.example.com/slow", bloodyhttp.security.SecurityPolicy.strict())
+        let ev = sess.send(src.token(), mut store, 1000i64)?
+        assert !sess.in_flight
+        assert sess.last_error is .Some(_)
+        assert ev is .RequestCancelled { .. }
+        let recent = store.list_recent(5u64)?
+        assert recent.len() == 0u64
+    }
+}

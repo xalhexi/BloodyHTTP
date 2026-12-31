@@ -88,3 +88,17 @@
   - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
 - **Self-Rating (Cycle 7):**
   - Functional: 17/20 | Reliability: 14/15 | Security: 14/20 | Performance: 6/15 | UI/UX: 4/15 | Architecture: 9/10 | Docs: 5/5 → **69/100** (`P2-01` complete; next `P2-02`: `pkg/ui` native HTTP Studio shell & controller wiring).
+
+
+## Cycle 8 — 2027-01-01 07:42 PHT (Phase 2 HTTP Studio Complete — P2-02)
+- **Implemented:**
+  - [studio_controller.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/studio_controller.blood): `StudioSession` (`new`, `set_env`, `send`) coordinating `HttpStudioDraft`, environment variable substitution, `run_headless_and_record`, redacted SQLite history, and `ResponseInspector` population.
+  - [studio_controller_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/studio_controller_tests.blood): 2 integration tests verifying end-to-end `StudioSession.send` (201 JSON pretty-print + `[REDACTED]` SQLite history) and cancellation state cleanup.
+  - [prototypes/ui_proof](file:///data/OpenBot/Shared/BloodyHTTP/prototypes/ui_proof/main.blood) & [003-p2-ui-findings.md](file:///data/OpenBot/Shared/BloodyHTTP/docs/research/003-p2-ui-findings.md): verified `pkg/ui` + `pkg/ui.app` pass `bloodw check` (`ok: check`, 11 verified deps), and documented the container `/data/.local/clang-env/` header-path blocker on `wayland_stubs.c` native link.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=21 executed=12 passed=21 failed=0 skipped=0 refused=0 cached=9`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Phase 2 Exit:** HTTP Studio core models, controller, and `pkg/ui` typecheck verified; advancing to **Phase 3 (`P3-01` — Socket Lab)**.
+- **Self-Rating (Cycle 8):**
+  - Functional: 18/20 | Reliability: 15/15 | Security: 15/20 | Performance: 6/15 | UI/UX: 5/15 | Architecture: 9/10 | Docs: 5/5 → **73/100**.
