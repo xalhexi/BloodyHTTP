@@ -22,3 +22,10 @@
   - `bloodw build http_proof.main --release` → `GET status=200 hdr=m0-http-proof body={"path": "/ping?from=bloodyhttp", "header": "m0-http-proof"}`, `POST status=201 body={"hello":"bloodyhttp"}`, `TIMEOUT_CAUGHT=true`.
 - **Self-Rating (Cycle 1):**
   - Functional: 4/20 | Reliability: 3/15 | Security: 2/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 3/10 | Docs: 4/5 → **16/100** (HTTP client proof verified; HTTPS/TLS, WebSocket, persistence, and benchmarks next).
+
+## Cycle 2 — 2027-01-01 07:16 PHT (Milestone 0 Prototype B — HTTPS & TLS)
+- **Implemented:** `prototypes/tls_proof/` + `scripts/test_m0_tls.sh` (disposable ECDSA P-256 CA + leaf cert + local Python HTTPS server).
+- **Verified (`tls.Unaudited`):** `bloodw check .` + release build + `test_m0_tls.sh` passed: `TLS_VALID=true`, `TLS_BAD_HOST_REJECTED=true`, `TLS_UNTRUSTED_CA_REJECTED=true`, `HTTPS_UNTRUSTED_REJECTED=true`.
+- **Blocker Recorded (`tls.awslc`):** `tls.awslc` passed `bloodw pkg lock` and `bloodw check .`, but native link failed in this container because `clang` headers live in `/data/.local/clang-env/lib/clang/18/include/` (outside `/usr/lib/`). Documented in `docs/research/002-m0-tls-findings.md`.
+- **Self-Rating (Cycle 2):**
+  - Functional: 7/20 | Reliability: 5/15 | Security: 6/20 | Performance: 0/15 | UI/UX: 0/15 | Architecture: 3/10 | Docs: 4/5 → **25/100**.

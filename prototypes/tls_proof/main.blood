@@ -1,0 +1,96 @@
+namespace tls_proof
+
+fn run_handshake(
+    host: str,
+    ca_pem: [u8],
+    server_pem: [u8],
+    server_key: [u8],
+    now_ns: i64,
+) -> bool needs { tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    let ident = tls.ServerIdentity.from_pem(server_pem, server_key, ["localhost"])?
+    let srv_cfg = tls.ServerConfig { identities: [move ident] }
+    let srv = tls.Tls.open_server(move srv_cfg)?
+    defer tls.Tls.close_server(move srv)
+    let roots = if ca_pem.len() == 0 { tls.TrustStore.new() } else { tls.TrustStore.from_pem(ca_pem)? }
+    let shared_roots = std.sync.Shared.new<tls.TrustStore>(move roots)
+    defer shared_roots.release()
+    let seed: [u8; 32] = [1u8; 32]
+    let now = std.time.Timestamp { ns: now_ns }
+
+    let c = tls.Tls.open_client(
+        tls.ServerName.Dns { name: host.clone() },
+        shared_roots,
+        [],
+        [],
+        [],
+        seed,
+        now,
+    )?
+    defer tls.Tls.close(move c)
+    let s = tls.Tls.accept(srv, seed)?
+    defer tls.Tls.close(move s)
+
+    let c_to_s: Vec<u8> = []
+    let s_to_c: Vec<u8> = []
+    let c_done = false
+    let s_done = false
+    let rounds: u32 = 0
+
+    let ok = try {
+        while (!c_done || !s_done) && rounds < 12 {
+            rounds += 1
+            if !c_done {
+                match tls.Tls.step(c, mut s_to_c, mut c_to_s)? {
+                    tls.Step.Established { .. } => { c_done = true }
+                    _ => {}
+                }
+            }
+            if !s_done {
+                match tls.Tls.step(s, mut c_to_s, mut s_to_c)? {
+                    tls.Step.ServerEstablished { .. } => { s_done = true }
+                    _ => {}
+                }
+            }
+        }
+        if c_done && s_done {
+            let app_tx: Vec<u8> = []
+            let app_plain: Vec<u8> = []
+            let app_reply: Vec<u8> = []
+            let msg = std.bytes.of_str("ping-tls-13")
+            tls.Tls.seal(c, msg.view_of(), mut app_tx)?
+            let _ = tls.Tls.open_record(s, mut app_tx, mut app_plain, mut app_reply)?
+            app_plain.view_of() == msg.view_of()
+        } else {
+            false
+        }
+    } catch {
+        _ => false
+    }
+
+    ok
+}
+
+pub fn main() fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true }) } {
+        let ca_pem = std.sys.Fs.read("/tmp/bloodyhttp_m0_tls/ca.pem")?
+        let srv_pem = std.sys.Fs.read("/tmp/bloodyhttp_m0_tls/srv.pem")?
+        let srv_key = std.sys.Fs.read("/tmp/bloodyhttp_m0_tls/srv.key")?
+        let now_ns = std.sys.Clock.wall().ns
+        let valid_ok = run_handshake("localhost", ca_pem.view_of(), srv_pem.view_of(), srv_key.view_of(), now_ns)?
+        let bad_host_ok = run_handshake("wrong.example.test", ca_pem.view_of(), srv_pem.view_of(), srv_key.view_of(), now_ns)?
+        let empty_ca_ok = run_handshake("localhost", [], srv_pem.view_of(), srv_key.view_of(), now_ns)?
+
+        // Verify http.Client fails closed against untrusted local HTTPS server
+        let http_rejected = try {
+            let _ = http.Client.execute(http.ClientRequest.get("https://127.0.0.1:18443/"))?
+            false
+        } catch {
+            _ => true
+        }
+
+        std.sys.Stdio.write_out("TLS_VALID=${valid_ok}\n")?
+        std.sys.Stdio.write_out("TLS_BAD_HOST_REJECTED=${!bad_host_ok}\n")?
+        std.sys.Stdio.write_out("TLS_UNTRUSTED_CA_REJECTED=${!empty_ca_ok}\n")?
+        std.sys.Stdio.write_out("HTTPS_UNTRUSTED_REJECTED=${http_rejected}\n")?
+    }
+}
