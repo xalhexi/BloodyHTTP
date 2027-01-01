@@ -52,6 +52,13 @@ pub enum UiEffect {
     SaveCollection {
         collection_name: str,
     },
+    DeleteCollection {
+        collection_name: str,
+    },
+    SaveEnvironment {
+        env_name: str,
+    },
+    SaveActiveEnv,
     RefreshHistory {
         query: str,
     },
@@ -169,6 +176,9 @@ pub enum DesktopMsg {
     SetOpenApiCollection(str),
     SetOpenApiServerIdx(str),
     RunOpenApiImport,
+
+    // Persistence error surfacing
+    PersistenceError(str),
 }
 
 pub struct DesktopState {
@@ -284,6 +294,20 @@ pub fn DesktopState.with_data_dir(data_dir: str) -> DesktopState {
         openapi_report_text: "Paste an OpenAPI 3.x JSON spec and click Import.",
         status_banner: "Ready (Strict Security Policy)",
         pending_effects: [],
+    }
+}
+
+pub fn DesktopState.load_persisted(
+    mut s: DesktopState,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let errs = s.engine.load_workspace()
+    if s.engine.workspace.collections.len() > 0u64 {
+        s.selected_collection = s.engine.workspace.collections[0].name.clone()
+    }
+    s.env_name_input = s.engine.workspace.active_env.clone()
+    s.history_records = s.engine.load_history_recent(25u64)
+    if errs.len() > 0u64 {
+        s.status_banner = "Workspace load warning: ${errs[0]}"
     }
 }
 
@@ -666,6 +690,7 @@ pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
                         "Default"
                     }
                 }
+                s.pending_effects.push(.DeleteCollection { collection_name: name.clone() })
                 s.status_banner = "Deleted collection '${name}'"
             }
         }
@@ -719,11 +744,14 @@ pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
                 let _ = s.engine.workspace.select_environment(env_n.clone())
                 s.env_var_key_input = ""
                 s.env_var_val_input = ""
+                s.pending_effects.push(.SaveEnvironment { env_name: env_n.clone() })
+                s.pending_effects.push(.SaveActiveEnv)
                 s.status_banner = "Added variable '${k}' to '${env_n}'"
             }
         }
         .SelectEnv(name) => {
             if s.engine.workspace.select_environment(name) {
+                s.pending_effects.push(.SaveActiveEnv)
                 s.status_banner = "Active environment: ${name}"
             }
         }
@@ -902,6 +930,9 @@ pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
                     s.status_banner = s.openapi_report_text.clone()
                 }
             }
+        }
+        .PersistenceError(err) => {
+            s.status_banner = err
         }
     }
 }
@@ -1231,6 +1262,24 @@ priv fn resolve_state_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+priv enum WsWorkerCmd {
+    Connect {
+        session_id: u64,
+        url: str,
+        policy: bloodyhttp.security.SecurityPolicy,
+        max_payload_bytes: u64,
+    },
+    SendText {
+        session_id: u64,
+        text: str,
+        max_payload_bytes: u64,
+    },
+    Disconnect {
+        session_id: u64,
+    },
+    Shutdown,
+}
+
 priv fn close_ws_slot(move slot: Option<(u64, bloodyhttp.transport.WsLiveConn)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     match move slot {
         .Some((_, conn)) => conn.close(300u64),
@@ -1238,202 +1287,439 @@ priv fn close_ws_slot(move slot: Option<(u64, bloodyhttp.transport.WsLiveConn)>)
     }
 }
 
-pub fn main() -> u8 {
-    let reactor_cfg = http.ClientReactorConfig {
-        allow_http: true,
-        allow_private_ips: true,
+priv enum HttpWorkerCmd {
+    Send {
+        req_id: u64,
+        spec: bloodyhttp.core.RequestSpec,
+        vars: Vec<bloodyhttp.core.VariableEntry>,
+        policy: bloodyhttp.security.SecurityPolicy,
+        data_dir: str,
+        history_db_path: str,
+    },
+    Cancel {
+        req_id: u64,
+    },
+    Shutdown,
+}
+
+priv fn run_http_job(
+    move job: HttpWorkerCmd,
+    sink: std.sync.Sink<DesktopMsg>,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, http.HostLookup, std.tasks.Tasks, tls.Tls } {
+    match move job {
+        .Send { req_id, spec, vars, policy, data_dir, history_db_path } => {
+            scope {
+                let cancel = std.tasks.scope_token()
+                let reactor_cfg = bloodyhttp.transport.reactor_config_for_policy(policy)
+                provide { http.Client.Reactor(reactor_cfg) } {
+                    let (outcome, hist_warn) = bloodyhttp.engine.run_observed_for_worker(
+                        move spec,
+                        vars.view_of(),
+                        policy,
+                        cancel,
+                        data_dir,
+                        history_db_path,
+                        0i64,
+                    )
+                    match hist_warn {
+                        .Some(w) => {
+                            let _ = sink.send(.PersistenceError(w))
+                        }
+                        .None => {}
+                    }
+
+                    match outcome {
+                        .Completed { summary, timing, .. } => {
+                            let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str()
+                                ?? "<binary ${summary.bytes_received} bytes>"
+                            let _ = sink.send(DesktopMsg.HttpCompleted {
+                                req_id,
+                                status: summary.status,
+                                headers: summary.headers,
+                                body_text,
+                                bytes_received: summary.bytes_received,
+                                ttfb_us: timing.ttfb.duration_us,
+                                transfer_us: timing.transfer.duration_us,
+                                total_us: timing.total.duration_us,
+                            })
+                        }
+                        .Cancelled(_) => {
+                            let _ = sink.send(DesktopMsg.HttpCancelled { req_id })
+                        }
+                        .Failed(ev) => {
+                            let err = match ev {
+                                .RequestFailed { error, .. } => error,
+                                _ => "request failed",
+                            }
+                            let _ = sink.send(DesktopMsg.HttpFailed { req_id, error: err })
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(reactor_cfg), ui.WindowHost } {
+}
+
+priv fn http_worker_loop(
+    cmd_ch: std.sync.Channel<HttpWorkerCmd>,
+    move sink: std.sync.Sink<DesktopMsg>,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, http.HostLookup, std.tasks.Tasks, tls.Tls } {
+    let running = true
+    while running {
+        let cmd_res: Option<HttpWorkerCmd> = try {
+            .Some(cmd_ch.recv()?)
+        } catch {
+            std.sync.ChannelClosed => {
+                running = false
+                .None
+            }
+        }
+        match move cmd_res {
+            .None => {}
+            .Some(cmd) => match move cmd {
+                .Shutdown => {
+                    running = false
+                }
+                .Cancel { .. } => {}
+                .Send { req_id, spec, vars, policy, data_dir, history_db_path } => {
+                    let one_ch = std.sync.Channel.unbounded<HttpWorkerCmd>()
+                    let _ = one_ch.send(.Send { req_id, spec: move spec, vars, policy, data_dir, history_db_path })
+                    scope {
+                        let req_task = fork {
+                            let task_sink = sink.share()
+                            match one_ch.try_recv() {
+                                .Ok(job) => run_http_job(move job, task_sink),
+                                .Err(_) => {},
+                            }
+                            std.sync.Sink.release(move task_sink)
+                        }
+                        loop {
+                            if std.tasks.Task.is_finished(req_task) {
+                                std.tasks.Task.join_ok(move req_task)
+                                break
+                            }
+                            match cmd_ch.recv_timeout(16_000_000u64) {
+                                .Ok(.Cancel { req_id: cid }) => {
+                                    if cid == req_id {
+                                        std.tasks.Task.cancel(move req_task)
+                                        let _ = sink.send(DesktopMsg.HttpCancelled { req_id })
+                                        break
+                                    }
+                                }
+                                .Ok(.Shutdown) => {
+                                    std.tasks.Task.cancel(move req_task)
+                                    running = false
+                                    break
+                                }
+                                .Ok(.Send { .. }) => {}
+                                .Err(.Timeout) => {}
+                                .Err(.Closed) => {
+                                    std.tasks.Task.cancel(move req_task)
+                                    running = false
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    std.sync.Channel.release(move one_ch)
+                }
+            }
+        }
+    }
+    std.sync.Sink.release(move sink)
+}
+
+priv fn handle_ws_cmd(
+    cmd: WsWorkerCmd,
+    move slot: Option<(u64, bloodyhttp.transport.WsLiveConn)>,
+    sink: std.sync.Sink<DesktopMsg>,
+) -> (bool, Option<(u64, bloodyhttp.transport.WsLiveConn)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    match cmd {
+        .Shutdown => (false, move slot),
+        .Disconnect { .. } => {
+            close_ws_slot(move slot)
+            (true, .None)
+        }
+        .Connect { session_id, url, policy, max_payload_bytes } => {
+            close_ws_slot(move slot)
+            let next_slot: Option<(u64, bloodyhttp.transport.WsLiveConn)> = try {
+                let conn = bloodyhttp.transport.WsLiveConn.connect(url.clone(), policy, max_payload_bytes)?
+                let _ = sink.send(DesktopMsg.WsConnected { session_id })
+                .Some((session_id, move conn))
+            } catch {
+                bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
+                    let _ = sink.send(DesktopMsg.WsConnectFailed { session_id, error: err })
+                    .None
+                }
+                bloodyhttp.transport.TransportError.Http(err) => {
+                    let _ = sink.send(DesktopMsg.WsConnectFailed { session_id, error: err })
+                    .None
+                }
+                _ => {
+                    let _ = sink.send(DesktopMsg.WsConnectFailed { session_id, error: "WebSocket connection failed" })
+                    .None
+                }
+            }
+            (true, move next_slot)
+        }
+        .SendText { session_id, text, max_payload_bytes } => {
+            let next_slot: Option<(u64, bloodyhttp.transport.WsLiveConn)> = match move slot {
+                .None => .None,
+                .Some((cur_sid, conn)) => {
+                    if cur_sid == session_id {
+                        try {
+                            conn.send_text(text.clone(), max_payload_bytes, 5_000u64)?
+                            let _ = sink.send(DesktopMsg.WsFrameSent { session_id, text: text.clone(), timestamp_ns: 0i64 })
+                        } catch {
+                            bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
+                                let _ = sink.send(DesktopMsg.WsConnectFailed { session_id, error: err })
+                            }
+                            bloodyhttp.transport.TransportError.Http(err) => {
+                                let _ = sink.send(DesktopMsg.WsConnectFailed { session_id, error: err })
+                            }
+                            _ => {}
+                        }
+                    }
+                    .Some((cur_sid, move conn))
+                }
+            }
+            (true, move next_slot)
+        }
+    }
+}
+
+priv fn ws_worker_loop(
+    cmd_ch: std.sync.Channel<WsWorkerCmd>,
+    move sink: std.sync.Sink<DesktopMsg>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let ws_conn: Option<(u64, bloodyhttp.transport.WsLiveConn)> = .None
+    let running = true
+    while running {
+        if ws_conn is .None {
+            try {
+                let cmd = cmd_ch.recv()?
+                let (keep, next_slot) = handle_ws_cmd(cmd, move ws_conn, sink)
+                running = keep
+                ws_conn = move next_slot
+            } catch {
+                std.sync.ChannelClosed => {
+                    running = false
+                }
+            }
+        } else {
+            match cmd_ch.try_recv() {
+                .Ok(cmd) => {
+                    let (keep, next_slot) = handle_ws_cmd(cmd, move ws_conn, sink)
+                    running = keep
+                    ws_conn = move next_slot
+                }
+                .Err(.Empty) => {}
+                .Err(.Closed) => {
+                    running = false
+                }
+            }
+        }
+
+        if !running {
+            break
+        }
+
+        ws_conn = match move ws_conn {
+            .None => .None,
+            .Some((sid, conn)) => {
+                let keep_open = true
+                try {
+                    let ev = conn.poll_event(10u64)?
+                    match ev {
+                        .None => {}
+                        .Text(txt) => {
+                            let _ = sink.send(DesktopMsg.WsFrameReceived {
+                                session_id: sid,
+                                kind: "text",
+                                payload: txt,
+                                timestamp_ns: 0i64,
+                            })
+                        }
+                        .Binary(n) => {
+                            let _ = sink.send(DesktopMsg.WsFrameReceived {
+                                session_id: sid,
+                                kind: "binary",
+                                payload: "<${n} bytes>",
+                                timestamp_ns: 0i64,
+                            })
+                        }
+                        .Ping(n) => {
+                            let _ = sink.send(DesktopMsg.WsFrameReceived {
+                                session_id: sid,
+                                kind: "ping",
+                                payload: "<${n} bytes>",
+                                timestamp_ns: 0i64,
+                            })
+                        }
+                        .Pong(n) => {
+                            let _ = sink.send(DesktopMsg.WsFrameReceived {
+                                session_id: sid,
+                                kind: "pong",
+                                payload: "<${n} bytes>",
+                                timestamp_ns: 0i64,
+                            })
+                        }
+                        .Closed { code, reason } => {
+                            let _ = sink.send(DesktopMsg.WsClosed {
+                                session_id: sid,
+                                code,
+                                reason,
+                            })
+                            keep_open = false
+                        }
+                    }
+                } catch {
+                    bloodyhttp.transport.TransportError.Http(err) => {
+                        let _ = sink.send(DesktopMsg.WsConnectFailed {
+                            session_id: sid,
+                            error: err,
+                        })
+                        keep_open = false
+                    }
+                    _ => {}
+                }
+                if keep_open {
+                    .Some((sid, move conn))
+                } else {
+                    conn.close(100u64)
+                    .None
+                }
+            }
+        }
+    }
+    close_ws_slot(move ws_conn)
+    std.sync.Sink.release(move sink)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, ui.WindowHost } {
         let data_dir = resolve_state_dir()
         let state = DesktopState.with_data_dir(data_dir)
-        state.history_records = state.engine.load_history_recent(25u64)
+        state.load_persisted()
 
         let r = ui.app.Runner.open<ui.app.Main, DesktopMsg>()
         defer r.close()
 
-        let ws_conn: Option<(u64, bloodyhttp.transport.WsLiveConn)> = .None
-        defer close_ws_slot(move ws_conn)
-
-        while ui.app.Runner.next(mut r, mut state, shell_fn, draw, on) {
-            let effects: Vec<UiEffect> = []
-            for ef in move state.pending_effects {
-                effects.push(move ef)
+        scope {
+            let evt_ch = std.sync.Channel.unbounded<DesktopMsg>()
+            let http_cmd_ch = std.sync.Channel.unbounded<HttpWorkerCmd>()
+            let ws_cmd_ch = std.sync.Channel.unbounded<WsWorkerCmd>()
+            let http_task = fork {
+                let http_sink = evt_ch.sink()
+                http_worker_loop(http_cmd_ch, move http_sink)
             }
-            state.pending_effects = []
+            let ws_task = fork {
+                let ws_sink = evt_ch.sink()
+                ws_worker_loop(ws_cmd_ch, move ws_sink)
+            }
 
-            for ef in move effects {
-                match move ef {
-                    .SendHttp { req_id, spec, policy } => {
-                        let src = std.tasks.CancelSource.new()
-                        state.engine.policy = policy
-                        let outcome = state.engine.execute_http(move spec, src.token(), 0i64)
-                        std.tasks.CancelSource.close(move src)
-                        match outcome {
-                            .Completed { summary, timing, .. } => {
-                                let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str()
-                                    ?? "<binary ${summary.bytes_received} bytes>"
-                                let _ = r.send(
-                                    mut state,
-                                    ui.app.MAIN,
-                                    DesktopMsg.HttpCompleted {
-                                        req_id,
-                                        status: summary.status,
-                                        headers: summary.headers,
-                                        body_text,
-                                        bytes_received: summary.bytes_received,
-                                        ttfb_us: timing.ttfb.duration_us,
-                                        transfer_us: timing.transfer.duration_us,
-                                        total_us: timing.total.duration_us,
-                                    },
-                                    on,
-                                )
-                            }
-                            .Cancelled(_) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HttpCancelled { req_id }, on)
-                            }
-                            .Failed(ev) => {
-                                let err = match ev {
-                                    .RequestFailed { error, .. } => error,
-                                    _ => "request failed",
+            while ui.app.Runner.next(mut r, mut state, shell_fn, draw, on) {
+                loop {
+                    match evt_ch.try_recv() {
+                        .Ok(msg) => {
+                            let _ = r.send(mut state, ui.app.MAIN, move msg, on)
+                        }
+                        .Err(_) => break,
+                    }
+                }
+
+                let effects: Vec<UiEffect> = []
+                for ef in move state.pending_effects {
+                    effects.push(move ef)
+                }
+                state.pending_effects = []
+
+                for ef in move effects {
+                    match move ef {
+                        .SendHttp { req_id, spec, policy } => {
+                            let vars = state.engine.workspace.active_variables()
+                            let data_dir_c = state.engine.data_dir.clone()
+                            let hist_db_c = state.engine.history_db_path.clone()
+                            let _ = http_cmd_ch.send(.Send {
+                                req_id,
+                                spec: move spec,
+                                vars,
+                                policy,
+                                data_dir: data_dir_c,
+                                history_db_path: hist_db_c,
+                            })
+                        }
+                        .CancelHttp { req_id } => {
+                            let _ = http_cmd_ch.send(.Cancel { req_id })
+                        }
+                        .ConnectWs { session_id, url, policy, max_payload_bytes } => {
+                            let _ = ws_cmd_ch.send(.Connect { session_id, url, policy, max_payload_bytes })
+                        }
+                        .SendWs { session_id, text, max_payload_bytes } => {
+                            let _ = ws_cmd_ch.send(.SendText { session_id, text, max_payload_bytes })
+                        }
+                        .DisconnectWs { session_id } => {
+                            let _ = ws_cmd_ch.send(.Disconnect { session_id })
+                        }
+                        .SaveCollection { collection_name } => {
+                            match state.engine.save_collection(collection_name) {
+                                .Some(err) => {
+                                    let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.PersistenceError(err), on)
                                 }
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HttpFailed { req_id, error: err }, on)
+                                .None => {}
                             }
                         }
-                    }
-                    .CancelHttp { .. } => {}
-                    .ConnectWs { session_id, url, policy, max_payload_bytes } => {
-                        close_ws_slot(move ws_conn)
-                        ws_conn = try {
-                            let conn = bloodyhttp.transport.WsLiveConn.connect(url, policy, max_payload_bytes)?
-                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnected { session_id }, on)
-                            r.set_idle_wait_ms(16u64)
-                            .Some((session_id, move conn))
-                        } catch {
-                            bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
-                                .None
-                            }
-                            bloodyhttp.transport.TransportError.Http(err) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
-                                .None
-                            }
-                            _ => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: "WebSocket connection failed" }, on)
-                                .None
-                            }
-                        }
-                    }
-                    .SendWs { session_id, text, max_payload_bytes } => {
-                        ws_conn = match move ws_conn {
-                            .None => .None,
-                            .Some((cur_sid, conn)) => {
-                                if cur_sid == session_id {
-                                    try {
-                                        conn.send_text(text.clone(), max_payload_bytes, 5_000u64)?
-                                        let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameSent { session_id, text, timestamp_ns: 0i64 }, on)
-                                    } catch {
-                                        bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
-                                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
-                                        }
-                                        bloodyhttp.transport.TransportError.Http(err) => {
-                                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
-                                        }
-                                        _ => {}
-                                    }
+                        .DeleteCollection { collection_name } => {
+                            match state.engine.delete_collection_file(collection_name) {
+                                .Some(err) => {
+                                    let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.PersistenceError(err), on)
                                 }
-                                .Some((cur_sid, move conn))
+                                .None => {}
                             }
                         }
-                    }
-                    .DisconnectWs { .. } => {
-                        close_ws_slot(move ws_conn)
-                        ws_conn = .None
-                    }
-                    .SaveCollection { collection_name } => {
-                        let _ = state.engine.save_collection(collection_name)
-                    }
-                    .RefreshHistory { query } => {
-                        let recs = if query.trim() == "" {
-                            state.engine.load_history_recent(25u64)
-                        } else {
-                            state.engine.search_history(query, 25u64)
+                        .SaveEnvironment { env_name } => {
+                            match state.engine.save_environment(env_name) {
+                                .Some(err) => {
+                                    let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.PersistenceError(err), on)
+                                }
+                                .None => {}
+                            }
                         }
-                        let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HistoryLoaded(recs), on)
+                        .SaveActiveEnv => {
+                            match state.engine.save_active_env() {
+                                .Some(err) => {
+                                    let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.PersistenceError(err), on)
+                                }
+                                .None => {}
+                            }
+                        }
+                        .RefreshHistory { query } => {
+                            let recs = if query.trim() == "" {
+                                state.engine.load_history_recent(25u64)
+                            } else {
+                                state.engine.search_history(query, 25u64)
+                            }
+                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HistoryLoaded(recs), on)
+                        }
                     }
+                }
+
+                if state.is_sending || state.ws_is_open || state.ws_state_label == "Connecting..." || state.ws_state_label == "Reconnecting..." {
+                    r.set_idle_wait_ms(16u64)
+                } else {
+                    r.set_idle_wait_ms(250u64)
                 }
             }
 
-            ws_conn = match move ws_conn {
-                .None => .None,
-                .Some((sid, conn)) => {
-                    let keep_open = true
-                    try {
-                        let ev = conn.poll_event(1u64)?
-                        match ev {
-                            .None => {}
-                            .Text(txt) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
-                                    session_id: sid,
-                                    kind: "text",
-                                    payload: txt,
-                                    timestamp_ns: 0i64,
-                                }, on)
-                            }
-                            .Binary(n) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
-                                    session_id: sid,
-                                    kind: "binary",
-                                    payload: "<${n} bytes>",
-                                    timestamp_ns: 0i64,
-                                }, on)
-                            }
-                            .Ping(n) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
-                                    session_id: sid,
-                                    kind: "ping",
-                                    payload: "<${n} bytes>",
-                                    timestamp_ns: 0i64,
-                                }, on)
-                            }
-                            .Pong(n) => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
-                                    session_id: sid,
-                                    kind: "pong",
-                                    payload: "<${n} bytes>",
-                                    timestamp_ns: 0i64,
-                                }, on)
-                            }
-                            .Closed { code, reason } => {
-                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsClosed {
-                                    session_id: sid,
-                                    code,
-                                    reason,
-                                }, on)
-                                keep_open = false
-                            }
-                        }
-                    } catch {
-                        bloodyhttp.transport.TransportError.Http(err) => {
-                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed {
-                                session_id: sid,
-                                error: err,
-                            }, on)
-                            keep_open = false
-                        }
-                        _ => {}
-                    }
-                    if keep_open {
-                        .Some((sid, move conn))
-                    } else {
-                        conn.close(100u64)
-                        .None
-                    }
-                }
-            }
-
-            if ws_conn is .None {
-                r.set_idle_wait_ms(2000u64)
-            }
+            // Clean shutdown: stop HTTP and WS workers, join them, release channels
+            let _ = http_cmd_ch.send(.Shutdown)
+            let _ = ws_cmd_ch.send(.Shutdown)
+            std.tasks.Task.join_ok(move http_task)
+            std.tasks.Task.join_ok(move ws_task)
+            std.sync.Channel.release(move ws_cmd_ch)
+            std.sync.Channel.release(move http_cmd_ch)
+            std.sync.Channel.release(move evt_ch)
         }
 
         0u8
