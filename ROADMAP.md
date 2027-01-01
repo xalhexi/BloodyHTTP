@@ -10,4 +10,4 @@
 | **5** | Network Observatory | `VERIFIED` | Measurable timing breakdown (`TTFB`, `Transfer`, `Total`) with explicit unavailable-hook markers (`DNS`, `TCP`, `TLS`) (`P5-01` verified) |
 | **6** | Test Lab & Automation | `VERIFIED` | Assertions, JSON-path/header variable extraction & chaining, collection runner (`P6-01` verified) |
 | **7** | Additional Protocols | `VERIFIED` | GraphQL, SSE, OpenAPI 3.x, gRPC, Socket.IO, MQTT (`P7-01`, `P7-02` verified) |
-| **8** | Distribution & Hardening | `VERIFIED` | Release tarball (`scripts/package_linux.sh`), security audit (`SECURITY.md`), benchmark report (`BENCHMARKS.md`), `43/43` tests (`P8-01` verified; GUI native link deferred to standard Linux) |
+| **8** | Distribution & Hardening | `VERIFIED` (host GUI pending) | Release tarball (`scripts/package_linux.sh`), `.deb` + `AppImage` script (`scripts/package_desktop_linux.sh`), security audit (`SECURITY.md`), benchmark report (`BENCHMARKS.md`), `59/59` uncached headless tests (`bloodyhttp.ui` native link & install deferred to standard Ubuntu/Zorin host) |

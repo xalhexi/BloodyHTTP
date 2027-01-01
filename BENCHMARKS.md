@@ -9,9 +9,9 @@ All measurements below are from actual execution of the compiled `--release` bin
 | Release binary size (`bloodyhttp`) | `6.5 MB` (`6,500 KB` class) | Stripped/unpacked ELF from `--release` |
 | Release tarball (`bloodyhttp-1.0.0-linux-x86_64.tar.gz`) | `3.3 MB` | Compressed tarball with docs & `.desktop` |
 | Dynamic dependencies (`ldd`) | `libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2` | No external runtime shared libraries |
-| End-to-end CLI startup + HTTP GET + SQLite history write | `18.6 ms` | Local deterministic Python HTTP server (`127.0.0.1`), `--local-dev --json` |
-| HTTP request TTFB (`ttfb_us`) | `1,488 us` (`1.49 ms`) | Same localhost run |
-| HTTP total phase (`total_us`) | `1,495 us` (`1.50 ms`) | Same localhost run |
+| End-to-end CLI startup + HTTP GET + SQLite history write | `28.75 ms` | Local deterministic Python HTTP server (`127.0.0.1`), `--local-dev --json` |
+| HTTP request TTFB (`ttfb_us`) | `2,516 us` (`2.52 ms`) | Same localhost run |
+| HTTP total phase (`total_us`) | `2,528 us` (`2.53 ms`) | Same localhost run |
 
 ## Desktop GUI (`bloodyhttp.ui.desktop --release`)
 

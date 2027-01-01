@@ -8,7 +8,7 @@ A native, local-first API client, WebSocket lab, and headless collection runner 
 
 One shared engine (`bloodyhttp.engine`) powers two frontends:
 
-- **Desktop UI (`bloodyhttp.ui`):** Native `ui.app` application (`src/ui/desktop.blood`) with HTTP Studio, Response Inspector, Socket Lab, Collections/Environments, Redacted History, and OpenAPI 3.x Import.
+- **Desktop UI (`bloodyhttp.ui`):** Native `ui.app` application (`src/ui/desktop.blood`) with async `std.tasks` HTTP/WS workers (`http_worker_loop` + `ws_worker_loop`), real request cancellation (`Task.cancel` + `scope_token()`), HTTP Studio, Response Inspector, Socket Lab, persistent Collections/Environments, Redacted History, and OpenAPI 3.x Import.
 - **Headless CLI (`bloodyhttp`):** Non-interactive CLI (`src/app/main.blood`) for `request`, `run`, and `openapi` workflows with nonzero exit codes and `--json` output.
 
 ## Protocol Support Matrix

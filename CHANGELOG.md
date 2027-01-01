@@ -5,7 +5,7 @@
 ### Added
 - **Shared Application Engine (`bloodyhttp.engine`):** Unified `AppEngine` coordinating workspace, collections, environments, HTTP execution, redacted SQLite history, and OpenAPI 3.x imports for both Desktop UI and Headless CLI.
 - **Headless CLI (`bloodyhttp`):** Full `request`, `run`, and `openapi` subcommands with `--header`, `--body`, `--env`, `--local-dev`, `--stop-on-fail`, `--json`, and nonzero exit codes.
-- **Desktop GUI (`bloodyhttp.ui`):** Complete `ui.app` interface with HTTP Studio (method, URL, params, headers, Bearer/Basic/API-Key auth, JSON/Text body + formatter, timeout, strict/local-dev policy toggle), Response Inspector (status, TTFB/transfer/total, Pretty/Raw/Headers/Timing), Socket Lab (live `WsLiveConn`), Collections & Environments, Searchable History, and OpenAPI Import.
+- **Desktop GUI (`bloodyhttp.ui`):** Complete `ui.app` interface with off-thread `std.tasks` HTTP/WS workers (`http_worker_loop` + `ws_worker_loop`), real request cancellation (`Task.cancel` + `scope_token()`), HTTP Studio, Response Inspector, Socket Lab (`WsLiveConn`), startup-loaded & error-surfaced Collections/Environments, Searchable History, and OpenAPI Import.
 - **Linux Packaging:** Added `packaging/linux/bloodyhttp.svg`, updated `bloodyhttp.desktop`, `scripts/package_desktop_linux.sh` (`.deb` + `AppImage` + SHA-256), and `scripts/package_linux.sh` (headless release tarball).
 
 ### Security

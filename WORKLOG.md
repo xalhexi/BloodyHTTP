@@ -200,3 +200,27 @@
 - **Pipeline Complete:** All Milestones & Phases `0–8` in [TASKS.md](file:///data/OpenBot/Shared/BloodyHTTP/TASKS.md) are `VERIFIED`. Writing `.bloodyhttp-complete` and pausing `BloodyHTTP Workflow 10-Min Scheduler`.
 - **Self-Rating (Cycle 15):**
   - Functional: 20/20 | Reliability: 15/15 | Security: 18/20 | Performance: 12/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **85/100** (all planned core/protocol/test/packaging phases complete; GUI native link deferred to standard Linux).
+
+
+---
+
+## Final Production-Readiness Sprint (2027-01-01)
+
+- **Priority 1 — Desktop Async Execution & Cancellation (`src/ui/desktop.blood`):**
+  - Replaced synchronous HTTP/WS execution in `ui.app.Runner` loop with background `std.tasks` workers (`http_worker_loop` and `ws_worker_loop`) communicating via `std.sync.Channel<DesktopMsg>`.
+  - Implemented real HTTP request cancellation via `std.tasks.Task.cancel` + `std.tasks.scope_token()`, waking `execute_http_observed` and emitting `DesktopMsg.HttpCancelled`.
+  - Kept UI idle wait at `16 ms` while HTTP/WS work is active and `250 ms` when idle; preserved `active_req_id` / `ws_session_id` stale-result guards.
+- **Priority 2 — Security (`src/ui/desktop.blood`, `src/transport/ws_driver.blood`, `src/security/policy.blood`):**
+  - Removed unconditional `allow_private_ips: true` `ClientReactorConfig` from desktop `main()`; each HTTP job now provides `http.Client.Reactor(reactor_config_for_policy(policy))` matching the selected `Strict` or `Local Dev` policy.
+  - Replaced hardcoded `allow_insecure: true` in `WsLiveConn.connect` with `ws_dial_config_for_policy(policy, max_payload_bytes)` (`allow_insecure: policy.allow_private_ips || policy.allow_https_downgrade`) and blocked plaintext `ws://` under `Strict` in `validate_ws_url`.
+  - Hardened `is_private_or_loopback_host` against IPv6 zone IDs (`%eth0`), expanded loopback (`0:0:0:0:0:0:0:1`), and IPv4 multicast/broadcast (`>= 224.0.0.0`).
+- **Priority 3 — Persistence & Path Sanitization (`src/persistence/`, `src/engine/engine.blood`, `src/ui/desktop.blood`):**
+  - Added `sanitize_filename` in `src/persistence/workspace_mgr.blood` to prevent path traversal (`..`, `/`, `\`, control chars) in `.col.toml` and `.env.toml` filenames.
+  - Added `save_workspace_config`, `AppEngine.load_workspace`, `AppEngine.delete_collection_file`, `AppEngine.save_environment`, `AppEngine.save_active_env`, and `run_observed_for_worker`.
+  - Wired `DesktopState.load_persisted()` on startup and `DesktopMsg.PersistenceError` so workspace/collection/environment/SQLite errors are surfaced in `status_banner`.
+- **Verification:**
+  - `./scripts/bloodw check` -> `ok: check` across all 7 workspace members including `bloodyhttp.ui`.
+  - `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test bloodyhttp.core bloodyhttp.security bloodyhttp.persistence bloodyhttp.transport bloodyhttp.engine bloodyhttp` -> `ok listed=0 picked=59 executed=59 passed=59 failed=0 skipped=0 refused=0`.
+  - `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test` -> `listed=0 picked=60 executed=59 passed=59 failed=0 skipped=0 refused=1` (`bloodyhttp.ui` refused on `wayland_stubs.c` container clang include path).
+  - Deterministic local CLI e2e against Python HTTP server: `E2E_OK port=40967 wall_ms=28.75 ttfb_us=2516 total_us=2528 history_rows=1`.
+  - `./scripts/package_linux.sh 1.0.0` -> `dist/bloodyhttp-1.0.0-linux-x86_64.tar.gz` (`3.3M`, sha256 `ae0ba309c38d00e03a5fc53f5ff27b0ce51e9ddd1d920302045b5a1dbc856715`).

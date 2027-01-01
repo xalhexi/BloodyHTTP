@@ -3,7 +3,9 @@
 ## Transport & Network Security (Enforced in Code)
 
 1. **Fail-Closed Default (`SecurityPolicy.strict()`):**
-   - Blocks `localhost`, `localhost.`, `*.localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10` (CGNAT), `0.0.0.0/8`, `[::1]`, `[::]`, IPv4-mapped IPv6 (`::ffff:...`), and ULA/link-local IPv6 (`fc00::/7`, `fe80::/10`).
+   - Blocks `localhost`, `localhost.`, `*.localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10` (CGNAT), `0.0.0.0/8`, `224.0.0.0/4` / `240.0.0.0/4` (multicast/broadcast), `[::1]`, `[::]`, `0:0:0:0:0:0:0:1`, IPv4-mapped IPv6 (`::ffff:...`), IPv6 zone IDs (`%eth0`), and ULA/link-local IPv6 (`fc00::/7`, `fe80::/10`).
+   - Desktop UI and CLI both enforce the selected `Strict` or `Local Dev` policy per request in `http.Client.Reactor(reactor_config_for_policy(policy))` and `WsLiveConn.connect` (`allow_insecure: policy.allow_private_ips || policy.allow_https_downgrade`).
+   - Strict policy blocks plaintext `ws://` (requires `wss://` unless `Local Dev` is enabled).
    - Private/loopback access requires explicit opt-in (`--local-dev` in CLI or `Policy: Local Dev` toggle in Desktop UI).
    - Non-HTTP(S) schemes (`file://`, etc.) and control characters (`\r`, `\n`, NUL) are rejected.
 2. **Redirect Enforcement (`src/transport/http_driver.blood`):**
@@ -23,7 +25,7 @@
 - `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, and `X-Auth-Token` are redacted to `[REDACTED]` before writing to SQLite `request_history`.
 - Embedded URL `user:pass@` credentials are redacted via `redact_url_userinfo` before persisting to history or exporting collections.
 - Collection TOML exports (`export_collection_toml_str`) and Environment TOML exports (`save_environment_toml`) strip secret values (`bearer_token`, `basic_pass`, `api_key_value`, `secret = true` env vars) so secrets are never written to plaintext exports.
-- Auth tokens entered in Desktop UI remain session-only in memory.
+- **Path Traversal Prevention:** `sanitize_filename` in `src/persistence/workspace_mgr.blood` sanitizes collection and environment names before building `.col.toml` / `.env.toml` filesystem paths.
 
 ## Known Remaining Risks
 
