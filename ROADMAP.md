@@ -9,5 +9,5 @@
 | **4** | Workspace & Collections | `VERIFIED` | Git-friendly TOML collections, environments, variables, SQLite history, cURL/Postman import (`P4-01` verified) |
 | **5** | Network Observatory | `VERIFIED` | Measurable timing breakdown (`TTFB`, `Transfer`, `Total`) with explicit unavailable-hook markers (`DNS`, `TCP`, `TLS`) (`P5-01` verified) |
 | **6** | Test Lab & Automation | `VERIFIED` | Assertions, JSON-path/header variable extraction & chaining, collection runner (`P6-01` verified) |
-| **7** | Additional Protocols | `IN PROGRESS` | GraphQL, SSE, OpenAPI, gRPC, Socket.IO, MQTT |
-| **8** | Distribution & Hardening | `NOT STARTED` | Linux `.deb` / AppImage, security review, benchmark report, 1.0.0 |
+| **7** | Additional Protocols | `VERIFIED` | GraphQL, SSE, OpenAPI 3.x, gRPC, Socket.IO, MQTT (`P7-01`, `P7-02` verified) |
+| **8** | Distribution & Hardening | `IN PROGRESS` | Linux `.deb` / AppImage, security review, benchmark report, 1.0.0 |

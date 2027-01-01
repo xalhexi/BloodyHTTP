@@ -1,0 +1,270 @@
+namespace bloodyhttp.core
+
+@derive(Copy)
+pub enum GrpcCallKind {
+    Unary,
+    ServerStreaming,
+    ClientStreaming,
+    BidiStreaming,
+}
+
+pub struct GrpcMethodDescriptor {
+    pub service: str,
+    pub method: str,
+    pub call_kind: GrpcCallKind,
+    pub metadata: Vec<KeyValue>,
+}
+
+pub fn GrpcMethodDescriptor.full_path(d: GrpcMethodDescriptor) -> str {
+    "/${d.service}/${d.method}"
+}
+
+/// Encodes a 5-byte gRPC length-prefixed frame (1-byte compressed flag + 4-byte BE length + payload).
+pub fn encode_grpc_frame(compressed: bool, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(if compressed { 1u8 } else { 0u8 })
+    let len = payload.len()
+    out.push(((len >> 24u64) & 255u64).to_u8())
+    out.push(((len >> 16u64) & 255u64).to_u8())
+    out.push(((len >> 8u64) & 255u64).to_u8())
+    out.push((len & 255u64).to_u8())
+    for b in payload {
+        out.push(b)
+    }
+    out
+}
+
+/// Decodes a gRPC length-prefixed frame, returning `(compressed, payload)` if valid and complete.
+pub fn decode_grpc_frame(frame: [u8]) -> Option<(bool, Vec<u8>)> {
+    if frame.len() < 5u64 {
+        return .None
+    }
+    let compressed = frame[0] != 0u8
+    let msg_len = (frame[1].to_u64() << 24u64)
+        | (frame[2].to_u64() << 16u64)
+        | (frame[3].to_u64() << 8u64)
+        | frame[4].to_u64()
+    if frame.len() < 5u64 + msg_len {
+        return .None
+    }
+    let payload: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < msg_len {
+        payload.push(frame[5u64 + i])
+        i += 1u64
+    }
+    .Some((compressed, payload))
+}
+
+@derive(Copy)
+pub enum SocketIoPacketKind {
+    Connect,
+    Disconnect,
+    Event,
+    Ack,
+    ConnectError,
+}
+
+priv fn socketio_kind_digit(k: SocketIoPacketKind) -> u8 {
+    match k {
+        .Connect => 48u8,       // '0'
+        .Disconnect => 49u8,    // '1'
+        .Event => 50u8,         // '2'
+        .Ack => 51u8,           // '3'
+        .ConnectError => 52u8,  // '4'
+    }
+}
+
+priv fn socketio_kind_from_byte(b: u8) -> Option<SocketIoPacketKind> {
+    if b == 48u8 {
+        .Some(.Connect)
+    } else if b == 49u8 {
+        .Some(.Disconnect)
+    } else if b == 50u8 {
+        .Some(.Event)
+    } else if b == 51u8 {
+        .Some(.Ack)
+    } else if b == 52u8 {
+        .Some(.ConnectError)
+    } else {
+        .None
+    }
+}
+
+pub struct SocketIoPacket {
+    pub kind: SocketIoPacketKind,
+    pub nsp: str,
+    pub id: Option<u64>,
+    pub data_json: str,
+}
+
+/// Encodes an Engine.IO message (`'4'`) + Socket.IO packet string.
+pub fn encode_socketio_packet(pkt: SocketIoPacket) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(52u8) // Engine.IO MESSAGE ('4')
+    out.push_byte(socketio_kind_digit(pkt.kind))
+    if pkt.nsp != "" && pkt.nsp != "/" {
+        out.push_bytes(std.bytes.of_str(pkt.nsp).view_of())
+        out.push_byte(44u8) // ','
+    }
+    match pkt.id {
+        .Some(ack_id) => {
+            let id_s = "${ack_id}"
+            out.push_bytes(std.bytes.of_str(id_s).view_of())
+        }
+        .None => {}
+    }
+    if pkt.data_json != "" {
+        out.push_bytes(std.bytes.of_str(pkt.data_json).view_of())
+    }
+    (out.to_str() ?? "").clone()
+}
+
+/// Decodes an Engine.IO `'4'` + Socket.IO packet string.
+pub fn decode_socketio_packet(raw: str) -> Option<SocketIoPacket> {
+    let b = std.bytes.of_str(raw)
+    if b.len() < 2u64 || b[0] != 52u8 {
+        return .None
+    }
+    let kind = match socketio_kind_from_byte(b[1]) {
+        .Some(k) => k,
+        .None => return .None,
+    }
+    let pos: u64 = 2u64
+    let nsp = "/"
+    if pos < b.len() && b[pos] == 47u8 {
+        let nsp_buf = std.bytes.Bytes.new()
+        while pos < b.len() && b[pos] != 44u8 {
+            nsp_buf.push_byte(b[pos])
+            pos += 1u64
+        }
+        nsp = (nsp_buf.to_str() ?? "/").clone()
+        if pos < b.len() && b[pos] == 44u8 {
+            pos += 1u64
+        }
+    }
+
+    let id: Option<u64> = .None
+    let id_val: u64 = 0u64
+    let has_digits = false
+    while pos < b.len() && b[pos] >= 48u8 && b[pos] <= 57u8 {
+        has_digits = true
+        id_val = id_val * 10u64 + (b[pos] - 48u8).to_u64()
+        pos += 1u64
+    }
+    if has_digits {
+        id = .Some(id_val)
+    }
+
+    let data_buf = std.bytes.Bytes.new()
+    while pos < b.len() {
+        data_buf.push_byte(b[pos])
+        pos += 1u64
+    }
+    let data_json = (data_buf.to_str() ?? "").clone()
+    .Some(SocketIoPacket { kind, nsp, id, data_json })
+}
+
+@derive(Copy)
+pub enum MqttQos {
+    AtMostOnce,
+    AtLeastOnce,
+    ExactlyOnce,
+}
+
+pub fn MqttQos.to_u8(q: MqttQos) -> u8 {
+    match q {
+        .AtMostOnce => 0u8,
+        .AtLeastOnce => 1u8,
+        .ExactlyOnce => 2u8,
+    }
+}
+
+pub struct MqttPacketSummary {
+    pub packet_type: u8,
+    pub qos: MqttQos,
+    pub retain: bool,
+    pub remaining_len: u64,
+}
+
+priv fn push_mqtt_remaining_len(mut out: Vec<u8>, len: u64) {
+    let cur = len
+    let done = false
+    while !done {
+        let encoded_byte = (cur % 128u64).to_u8()
+        cur = cur / 128u64
+        if cur > 0u64 {
+            out.push(encoded_byte | 128u8)
+        } else {
+            out.push(encoded_byte)
+            done = true
+        }
+    }
+}
+
+/// Encodes an MQTT PUBLISH packet (type 3) with topic, payload, QoS, retain flag, and optional packet ID.
+pub fn encode_mqtt_publish(
+    topic: str,
+    payload: [u8],
+    qos: MqttQos,
+    retain: bool,
+    packet_id: u16,
+) -> Vec<u8> {
+    let topic_bytes = std.bytes.of_str(topic)
+    let topic_len = topic_bytes.len()
+    let has_pid = qos.to_u8() > 0u8
+    let rem_len = 2u64 + topic_len + (if has_pid { 2u64 } else { 0u64 }) + payload.len()
+
+    let flags: u8 = (qos.to_u8() << 1u8) | (if retain { 1u8 } else { 0u8 })
+    let out: Vec<u8> = []
+    out.push(48u8 | flags) // Packet type 3 (PUBLISH << 4 = 0x30 = 48)
+    push_mqtt_remaining_len(mut out, rem_len)
+
+    out.push(((topic_len >> 8u64) & 255u64).to_u8())
+    out.push((topic_len & 255u64).to_u8())
+    let i: u64 = 0u64
+    while i < topic_len {
+        out.push(topic_bytes[i])
+        i += 1u64
+    }
+    if has_pid {
+        out.push(((packet_id >> 8u16) & 255u16).to_u8())
+        out.push((packet_id & 255u16).to_u8())
+    }
+    for b in payload {
+        out.push(b)
+    }
+    out
+}
+
+/// Decodes an MQTT fixed header, returning `(summary, header_byte_count)`.
+pub fn decode_mqtt_header(raw: [u8]) -> Option<(MqttPacketSummary, u64)> {
+    if raw.len() < 2u64 {
+        return .None
+    }
+    let b0 = raw[0]
+    let packet_type = (b0 >> 4u8) & 15u8
+    let qos_bits = (b0 >> 1u8) & 3u8
+    let qos: MqttQos = if qos_bits == 1u8 {
+        .AtLeastOnce
+    } else if qos_bits == 2u8 {
+        .ExactlyOnce
+    } else {
+        .AtMostOnce
+    }
+    let retain = (b0 & 1u8) != 0u8
+
+    let multiplier: u64 = 1u64
+    let value: u64 = 0u64
+    let idx: u64 = 1u64
+    while idx < raw.len() && idx <= 4u64 {
+        let eb = raw[idx]
+        value += (eb & 127u8).to_u64() * multiplier
+        idx += 1u64
+        if (eb & 128u8) == 0u8 {
+            return .Some((MqttPacketSummary { packet_type, qos, retain, remaining_len: value }, idx))
+        }
+        multiplier = multiplier * 128u64
+    }
+    .None
+}

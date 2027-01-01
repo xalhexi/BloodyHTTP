@@ -1,0 +1,76 @@
+namespace bloodyhttp.core
+
+test "openapi 3.x importer parses servers, paths, parameters, and json request bodies" {
+    let spec = r#"{"openapi":"3.0.3","info":{"title":"Orders API","version":"2.1.0"},"servers":[{"url":"https://api.orders.dev"}],"paths":{"/orders":{"get":{"summary":"List Orders","parameters":[{"name":"limit","in":"query"},{"name":"X-Trace","in":"header"}]},"post":{"operationId":"createOrder","requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}}}}}}"#
+    let summary = import_openapi_json(spec)?
+    assert summary.title == "Orders API"
+    assert summary.version == "2.1.0"
+    assert summary.base_url == "https://api.orders.dev"
+    assert summary.requests.len() == 2u64
+    assert summary.requests[0].method.to_str() == "GET"
+    assert summary.requests[0].url == "https://api.orders.dev/orders"
+    assert summary.requests[0].params.len() == 1u64
+    assert summary.requests[0].params[0].key == "limit"
+    assert summary.requests[0].headers.len() == 1u64
+    assert summary.requests[1].method.to_str() == "POST"
+    assert summary.requests[1].name == "createOrder"
+    assert summary.requests[1].body is .Json(_)
+
+    let bad = try {
+        let _ = import_openapi_json("{not-json")?
+        false
+    } catch {
+        ImportError.InvalidJson(_) => true,
+        _ => false,
+    }
+    assert bad
+}
+
+test "grpc, socketio, and mqtt protocol codecs roundtrip cleanly" {
+    // gRPC frame
+    let desc = GrpcMethodDescriptor {
+        service: "orders.v1.OrderService",
+        method: "GetOrder",
+        call_kind: .Unary,
+        metadata: [KeyValue.new("x-tenant", "acme")],
+    }
+    assert desc.full_path() == "/orders.v1.OrderService/GetOrder"
+    let payload = std.bytes.of_str("proto-bytes")
+    let frame = encode_grpc_frame(true, payload)
+    assert frame.len() == 16u64
+    let decoded_ok = match decode_grpc_frame(frame.view_of()) {
+        .Some((comp, bytes)) => comp && bytes.len() == 11u64,
+        .None => false,
+    }
+    assert decoded_ok
+    assert decode_grpc_frame([0u8, 0u8, 0u8]) is .None
+
+    // Socket.IO packet
+    let pkt = SocketIoPacket {
+        kind: .Event,
+        nsp: "/chat",
+        id: .Some(17u64),
+        data_json: r#"["message","hello"]"#,
+    }
+    let encoded_sio = encode_socketio_packet(pkt)
+    assert encoded_sio == r#"42/chat,17["message","hello"]"#
+    let sio_ok = match decode_socketio_packet(encoded_sio) {
+        .Some(p) => p.nsp == "/chat" && p.id == .Some(17u64) && p.data_json == r#"["message","hello"]"#,
+        .None => false,
+    }
+    assert sio_ok
+
+    // MQTT PUBLISH packet
+    let mqtt_bytes = encode_mqtt_publish("sensors/temp", std.bytes.of_str("22.5"), .AtLeastOnce, true, 99u16)
+    let mqtt_ok = match decode_mqtt_header(mqtt_bytes.view_of()) {
+        .Some((hdr, hdr_len)) => {
+            hdr.packet_type == 3u8
+                && hdr.qos.to_u8() == 1u8
+                && hdr.retain
+                && hdr.remaining_len == 20u64
+                && hdr_len == 2u64
+        }
+        .None => false,
+    }
+    assert mqtt_ok
+}

@@ -1,0 +1,147 @@
+namespace bloodyhttp.core
+
+pub struct OpenApiSpecSummary {
+    pub title: str,
+    pub version: str,
+    pub base_url: str,
+    pub requests: Vec<RequestSpec>,
+}
+
+priv fn extract_openapi_params(
+    op_cur: std.json.Cursor,
+    mut params: Vec<KeyValue>,
+    mut headers: Vec<KeyValue>,
+) fails { std.json.Bad } {
+    if op_cur.opt_field("parameters")? is .Some(p_arr) {
+        let p_cur_arr = p_arr
+        while p_cur_arr.next_elem()? is .Some(p_cur) {
+            let p_name = p_cur.str_or("name", "")?
+            let p_in = p_cur.str_or("in", "query")?
+            if p_name == "" {
+                continue
+            }
+            if p_in == "query" {
+                params.push(KeyValue.new(p_name, ""))
+            } else if p_in == "header" {
+                headers.push(KeyValue.new(p_name, ""))
+            }
+        }
+    }
+}
+
+priv fn extract_openapi_body(
+    op_cur: std.json.Cursor,
+    mut headers: Vec<KeyValue>,
+) -> BodySpec fails { std.json.Bad } {
+    if op_cur.opt_field("requestBody")? is .Some(rb) {
+        if rb.opt_field("content")? is .Some(content) {
+            if content.opt_field("application/json")? is .Some(_) {
+                headers.push(KeyValue.new("Content-Type", "application/json"))
+                return .Json("{}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_openapi_operation(
+    path_item: std.json.Cursor,
+    method_key: str,
+    method: HttpMethod,
+    path_str: str,
+    base_url: str,
+    idx: u64,
+) -> Option<RequestSpec> fails { std.json.Bad } {
+    match path_item.opt_field(method_key)? {
+        .None => .None,
+        .Some(op_cur) => {
+            let summary = op_cur.str_or("summary", "")?
+            let op_id = op_cur.str_or("operationId", "")?
+            let method_upper = method.to_str()
+            let req_name = if summary != "" {
+                summary
+            } else if op_id != "" {
+                op_id
+            } else {
+                "${method_upper} ${path_str}"
+            }
+            let params: Vec<KeyValue> = []
+            let headers: Vec<KeyValue> = []
+            extract_openapi_params(op_cur, mut params, mut headers)?
+            let body = extract_openapi_body(op_cur, mut headers)?
+            let url = "${base_url}${path_str}"
+            .Some(RequestSpec {
+                id: "oa-${idx}",
+                name: req_name,
+                method: method.clone(),
+                url,
+                params,
+                headers,
+                auth: .None,
+                body,
+                timeout: TimeoutSpec.default(),
+            })
+        }
+    }
+}
+
+/// Imports an OpenAPI 3.x JSON specification into an `OpenApiSpecSummary` with `RequestSpec` items.
+pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError } {
+    let trimmed = raw.trim().clone()
+    if trimmed.len() == 0u64 {
+        fail ImportError.EmptyInput
+    }
+    let root = std.json.Cursor.new(std.bytes.of_str(trimmed))
+    let title = "OpenAPI Collection"
+    let version = "1.0.0"
+    let base_url = ""
+    let requests: Vec<RequestSpec> = []
+    let next_idx: u64 = 1u64
+
+    try {
+        if root.opt_field("info")? is .Some(info) {
+            title = info.str_or("title", "OpenAPI Collection")?
+            version = info.str_or("version", "1.0.0")?
+        }
+        if root.opt_field("servers")? is .Some(servers) {
+            let srv_cur = servers
+            if srv_cur.next_elem()? is .Some(first_srv) {
+                base_url = first_srv.str_or("url", "")?
+            }
+        }
+        if root.opt_field("paths")? is .Some(paths_cur) {
+            let p_cur = paths_cur
+            while p_cur.next_field()? is .Some(field) {
+                let path_str = field.key_str()?
+                let item = field.value
+                let methods: Vec<(str, HttpMethod)> = [
+                    ("get", .Get),
+                    ("post", .Post),
+                    ("put", .Put),
+                    ("patch", .Patch),
+                    ("delete", .Delete),
+                    ("head", .Head),
+                    ("options", .Options),
+                ]
+                for (m_key, m_enum) in methods {
+                    match parse_openapi_operation(item, m_key, m_enum, path_str, base_url, next_idx)? {
+                        .Some(req) => {
+                            requests.push(req)
+                            next_idx += 1u64
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { expected, .. } => fail ImportError.InvalidJson(expected),
+    }
+
+    OpenApiSpecSummary {
+        title,
+        version,
+        base_url,
+        requests,
+    }
+}

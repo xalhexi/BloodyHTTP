@@ -1,6 +1,7 @@
 # CHANGELOG.md
 
 ## Unreleased
+- Completed Phase 7 Additional Protocols (`P7-02`): OpenAPI 3.x JSON collection importer (`import_openapi_json`) and gRPC/Socket.IO/MQTT protocol descriptors & frame codecs (`43/43` unit tests passing).
 - Implemented Phase 7 Protocols (`P7-01`): `GraphqlPayload` builder/validator (`to_json_body`, `to_request_spec`) and incremental `SseStreamState` parser with bounded eviction (`41/41` unit tests passing).
 - Completed Phase 6 Test Lab & Automation (`P6-01`): `AssertionRule`/`evaluate_assertions`, recursive `std.json.Cursor` `extract_json_path`, `apply_extractions` + `resolve_request_vars` variable chaining, and `run_collection_tests` collection runner (`39/39` unit tests passing).
 - Completed Phase 5 Network Observatory (`P5-01`): `TimingBreakdown` & bounded `ObservatoryLog` models, `execute_http_observed` TTFB/Transfer phase measurement (with explicit unavailable markers for unexposed `http.Client` DNS/TCP/TLS hooks), and `StudioSession` observatory integration (`34/34` unit tests passing).

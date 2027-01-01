@@ -33,4 +33,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 
 ## Phase 7 — Additional Protocols
 - [x] **P7-01** (`VERIFIED`): Implement GraphQL query/variables builder and Server-Sent Events (SSE) stream parser/state (`src/core/protocols.blood` + `protocols_tests.blood`) with `41/41` passing unit tests.
-- [ ] **P7-02** (`NOT STARTED`): Implement OpenAPI 3.x JSON collection importer (`src/core/openapi.blood`) and gRPC/Socket.IO/MQTT protocol descriptor & frame models (`src/core/protocols_extra.blood`) with unit tests.
+- [x] **P7-02** (`VERIFIED`): Implement OpenAPI 3.x JSON collection importer (`src/core/openapi.blood`) and gRPC/Socket.IO/MQTT protocol descriptor & frame models (`src/core/protocols_extra.blood`) with `43/43` passing unit tests.
+
+## Phase 8 — Distribution & Hardening
+- [ ] **P8-01** (`NOT STARTED`): Run release build, security & hardening audit, benchmark report (`BENCHMARKS.md`), and Linux packaging script (`scripts/package_linux.sh`) for v1.0.0 readiness.
