@@ -237,3 +237,11 @@
   - Strengthened cross-origin redirect test in `src/transport/transport_tests.blood` to assert `Authorization` and `X-API-Key` are absent from the redirected request recorded by `http.ClientStubCtrl.requests()` (`9/9` uncached transport tests passed).
   - Confirmed Blood `v0.0.29` `share/guide/packages.md:94` reserves `tls.Unaudited` for tests and mandates `tls.awslc` (`allow_ffi: true`) for real apps.
   - Updated `ROADMAP.md`, `TASKS.md`, `DECISIONS.md`, `SECURITY.md`, `CHANGELOG.md`, and `WORKLOG.md` to reflect honest production-readiness statuses (`BLOCKED` on Ubuntu 24.04 / Zorin OS 18 host for PR-02 `tls.awslc`, PR-03 GUI launch, PR-06 desktop benchmarks, PR-07 `.deb`/`AppImage` install, and PR-08 release gate).
+
+
+## 2027-01-01 — Independent follow-up review (ChatGPT)
+- Reviewed the HTTP redirect resolver and desktop packaging changes on the production-readiness branch.
+- Identified that `resolve_redirect_target` currently concatenates relative `Location` values to the origin, which does not implement standard resolution for path-relative, query-only, or fragment-only redirects. Added PR01-06 to `ROADMAP.md` and `TASKS.md`; no untested transport rewrite was made.
+- Executed `bash -n` against a local temporary copy of the exact updated `scripts/package_desktop_linux.sh`: passed.
+- Corrected the Git file mode of `scripts/package_desktop_linux.sh` to executable (`100755`); the initial PR commit had inadvertently changed it to non-executable (`100644`).
+- No Blood compilation, unit suite, TLS native link, GUI launch, or installer integration test was possible in this environment.

@@ -2,20 +2,25 @@
 
 ## v1.0.0 (2027-01-01)
 
+> **Release status:** implementation milestone only. This changelog entry does not indicate that a public production release has been approved or published. See [ROADMAP.md](ROADMAP.md); PR-08 remains blocked until all production gates are verified.
+
 ### Added
 - **Shared Application Engine (`bloodyhttp.engine`):** Unified `AppEngine` coordinating workspace, collections, environments, HTTP execution, redacted SQLite history, and OpenAPI 3.x imports for both Desktop UI and Headless CLI.
-- **Headless CLI (`bloodyhttp`):** Full `request`, `run`, and `openapi` subcommands with `--header`, `--body`, `--env`, `--local-dev`, `--stop-on-fail`, `--json`, and nonzero exit codes.
-- **Desktop GUI (`bloodyhttp.ui`):** Complete `ui.app` interface with off-thread `std.tasks` HTTP/WS workers (`http_worker_loop` + `ws_worker_loop`), real request cancellation (`Task.cancel` + `scope_token()`), HTTP Studio, Response Inspector, Socket Lab (`WsLiveConn`), startup-loaded & error-surfaced Collections/Environments, Searchable History, and OpenAPI Import.
-- **Linux Packaging:** Added `packaging/linux/bloodyhttp.svg`, updated `bloodyhttp.desktop`, `scripts/package_desktop_linux.sh` (`.deb` + `AppImage` + SHA-256), and `scripts/package_linux.sh` (headless release tarball).
+- **Headless CLI (`bloodyhttp`):** `request`, `run`, and `openapi` workflows with nonzero exit codes and `--json` output.
+- **Desktop GUI implementation (`bloodyhttp.ui`):** HTTP Studio, Response Inspector, Socket Lab, collections/environments, history, OpenAPI import, and asynchronous HTTP/WS workers. **Native linking, launch, and interactive verification remain pending** (PR-03).
+- **Linux packaging scripts:** Headless tarball and desktop `.deb` / AppImage staging scripts. Desktop package installation and runtime verification remain pending (PR-07).
 
-### Fixed (Production Readiness PR-01 / PR-02)
-- Eliminated duplicate HTTP request execution when SQLite history persistence fails in `AppEngine.execute_http` and `run_observed_for_worker` (`32d315c`).
-- Added collision-resistant `safe_storage_stem` (`sanitize_filename` + FNV-1a 32-bit hex tag) for `.col.toml` and `.env.toml` files (`32d315c`).
-- Fixed `build_url_with_params` to insert query parameters before `#fragment` and `substitute_vars` to handle unclosed `{{` before valid placeholders (`32d315c`).
-- Fixed `http_worker_loop` capture/move rules, removed `Task.join_ok` after consuming `Task.cancel`, and prevented wrong-id `.Cancel` commands from cancelling the active request (`32d315c`).
-- Added regression assertion verifying cross-origin redirects strip `Authorization` and `X-API-Key` headers from outgoing requests (`80a997d`).
+### Fixed
+- Eliminated duplicate HTTP request execution when SQLite history persistence fails.
+- Added collision-resistant storage stems for collection and environment files.
+- Fixed URL fragment query insertion and nested/unclosed variable substitution edge cases.
+- Fixed HTTP worker cancellation/queue races and mismatched cancellation handling.
+- Added redirect credential-stripping regression assertions.
 
 ### Security
-- Enforced `MAX_REDIRECTS = 5`, `MAX_REQUEST_BYTES = 16 MiB`, per-hop SSRF/scheme validation, and cross-origin credential stripping (including `X-API-Key` and `X-Auth-Token`) in `src/transport/http_driver.blood`.
-- Hardened `is_private_or_loopback_host` against trailing-dot hosts (`localhost.`), CGNAT (`100.64.0.0/10`), and IPv4-mapped IPv6 (`::ffff:...`), plus `redact_url_userinfo` for history and exports.
-- Preserved full request details (`params`, `headers`, `auth` kind, `body`, `timeout`) in collection TOML export/import while stripping secret values.
+- Enforced redirect limits, per-hop URL policy checks, downgrade blocking, cross-origin credential stripping, request/response limits, and history redaction.
+- **Production TLS remains blocked:** executable entrypoints still use the upstream unaudited TLS backend. See [SECURITY.md](SECURITY.md) and ADR-003 in [DECISIONS.md](DECISIONS.md).
+
+### Verification boundary
+- Headless test and CLI evidence is recorded in [WORKLOG.md](WORKLOG.md) and [BENCHMARKS.md](BENCHMARKS.md).
+- The native desktop GUI, production TLS backend, desktop performance, and installers have not yet passed the final host verification gate.
