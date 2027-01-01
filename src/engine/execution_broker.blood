@@ -64,14 +64,18 @@ pub fn ExecutionBroker.plan_request(
     collection_name: str,
     policy: bloodyhttp.security.ExecutionPolicy,
 ) -> (bloodyhttp.core.RequestSpec, bloodyhttp.security.ExecutionPlan) fails { BrokerPlanError } {
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
-    let canonical_url = canonicalize_url_for_plan(resolved_url)
+    let var_resolved_spec = bloodyhttp.core.resolve_request_vars(move spec, vars)
+    let full_url = bloodyhttp.core.build_url_with_params(
+        var_resolved_spec.url,
+        var_resolved_spec.params.view_of(),
+    )
+    let canonical_url = canonicalize_url_for_plan(full_url)
     let origin = match bloodyhttp.security.CanonicalOrigin.from_url(canonical_url) {
         .Some(o) => o,
         .None => fail .InvalidUrl("cannot determine canonical origin for URL '${canonical_url}'"),
     }
-    let method = spec.method.clone()
-    let (has_body, body_size_bytes) = body_metadata(spec.body)
+    let method = var_resolved_spec.method.clone()
+    let (has_body, body_size_bytes) = body_metadata(var_resolved_spec.body)
     let fingerprint = bloodyhttp.security.compute_plan_fingerprint(
         principal,
         method,
@@ -80,7 +84,7 @@ pub fn ExecutionBroker.plan_request(
         policy.policy_version,
     )
     let plan = bloodyhttp.security.ExecutionPlan {
-        request_id: spec.id.clone(),
+        request_id: var_resolved_spec.id.clone(),
         workspace_name: workspace_name.clone(),
         collection_name: collection_name.clone(),
         principal: principal.clone(),
@@ -93,7 +97,12 @@ pub fn ExecutionBroker.plan_request(
         fingerprint,
         policy_version: policy.policy_version,
     }
-    let resolved_spec = bloodyhttp.core.RequestSpec { url: canonical_url, ..spec }
+    // Params are baked into `canonical_url` so `ExecutionPlan` and wire URL match identically.
+    let resolved_spec = bloodyhttp.core.RequestSpec {
+        url: canonical_url,
+        params: [],
+        ..var_resolved_spec
+    }
     (resolved_spec, plan)
 }
 

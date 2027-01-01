@@ -121,7 +121,18 @@ pub fn AppEngine.execute_http(
     let method_str = spec.method.to_str()
     let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars.view_of())
     let req_headers = spec.headers.clone()
-    let outcome = run_observed(move spec, vars.view_of(), eng.policy, cancel)
+    let req = BrokerRequest {
+        principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+        workspace_name: eng.workspace.name.clone(),
+        collection_name: "",
+        spec,
+        vars,
+    }
+    let outcome = ExecutionBroker.execute(
+        move req,
+        bloodyhttp.security.ExecutionPolicy.from_security_policy(eng.policy),
+        cancel,
+    ).outcome
 
     if eng.history_db_path != "" {
         match outcome {

@@ -28,6 +28,14 @@ pub fn PrincipalKind.is_agent(k: PrincipalKind) -> bool {
     }
 }
 
+pub fn PrincipalKind.is_human_session(k: PrincipalKind) -> bool {
+    match k {
+        .HumanDesktop => true,
+        .CliInvocation => true,
+        _ => false,
+    }
+}
+
 /// Authenticated or locally-bound principal requesting an operation.
 pub struct ExecutionPrincipal {
     pub id: str,
@@ -268,6 +276,7 @@ pub struct ExecutionDecision {
 pub struct ExecutionPolicy {
     pub policy_version: u32,
     pub security_policy: SecurityPolicy,
+    pub max_request_bytes: u64,
     pub allow_interactive_approval: bool,
     pub require_approval_for_writes_by_agents: bool,
     pub allowed_origins: Vec<str>,
@@ -277,6 +286,7 @@ pub fn ExecutionPolicy.from_security_policy(p: SecurityPolicy) -> ExecutionPolic
     ExecutionPolicy {
         policy_version: 1u32,
         security_policy: p,
+        max_request_bytes: 16_777_216u64,
         allow_interactive_approval: true,
         require_approval_for_writes_by_agents: true,
         allowed_origins: [],
@@ -322,6 +332,76 @@ pub fn evaluate_execution_policy(
 ) -> ExecutionDecision {
     let dec_id = "dec-${plan.request_id}-${plan.fingerprint}"
 
+    // 0. Principal integrity invariants.
+    if plan.principal.id.trim() == "" {
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome: .Deny,
+            rule_id: "POL-PRINCIPAL-01",
+            reason_code: "EMPTY_PRINCIPAL_ID",
+            reason: "execution principal id must not be empty",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+    if !plan.principal.kind.is_human_session() && plan.principal.trusted_local_session {
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome: .Deny,
+            rule_id: "SEC-PRINCIPAL-01",
+            reason_code: "FORGED_TRUSTED_SESSION",
+            reason: "non-human principal cannot assert trusted_local_session",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+
+    // 0b. Plan integrity: verify fingerprint and canonical origin match canonical_url.
+    let expected_fp = compute_plan_fingerprint(
+        plan.principal,
+        plan.method,
+        plan.canonical_url,
+        plan.body_size_bytes,
+        plan.policy_version,
+    )
+    if plan.fingerprint != expected_fp {
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome: .Deny,
+            rule_id: "SEC-PLAN-01",
+            reason_code: "PLAN_FINGERPRINT_MISMATCH",
+            reason: "execution plan fingerprint does not match normalized plan fields",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+    match CanonicalOrigin.from_url(plan.canonical_url) {
+        .Some(parsed_origin) => {
+            if !CanonicalOrigin.same_origin(parsed_origin, plan.origin) {
+                return ExecutionDecision {
+                    decision_id: dec_id,
+                    outcome: .Deny,
+                    rule_id: "SEC-PLAN-02",
+                    reason_code: "PLAN_ORIGIN_MISMATCH",
+                    reason: "execution plan origin does not match canonical URL",
+                    policy_version: policy.policy_version,
+                    fingerprint: plan.fingerprint.clone(),
+                }
+            }
+        }
+        .None => {
+            return ExecutionDecision {
+                decision_id: dec_id,
+                outcome: .Deny,
+                rule_id: "SEC-PLAN-02",
+                reason_code: "INVALID_CANONICAL_URL",
+                reason: "execution plan canonical URL has no valid origin",
+                policy_version: policy.policy_version,
+                fingerprint: plan.fingerprint.clone(),
+            }
+        }
+    }
+
     // 1. Hard-coded non-overridable URL & network destination checks.
     match validate_request_url(plan.canonical_url, policy.security_policy) {
         .Some(reason) => {
@@ -346,6 +426,19 @@ pub fn evaluate_execution_policy(
             rule_id: "POL-REV-01",
             reason_code: "POLICY_VERSION_MISMATCH",
             reason: "execution plan policy version does not match active policy",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+
+    // 2b. Request body size limit.
+    if plan.body_size_bytes > policy.max_request_bytes {
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome: .Deny,
+            rule_id: "SEC-BODY-01",
+            reason_code: "REQUEST_BODY_TOO_LARGE",
+            reason: "request body (${plan.body_size_bytes} bytes) exceeds limit (${policy.max_request_bytes} bytes)",
             policy_version: policy.policy_version,
             fingerprint: plan.fingerprint.clone(),
         }
