@@ -270,3 +270,15 @@
 - `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test` -> `picked=89 executed=88 passed=88 failed=0 refused=1` (refused: `bloodyhttp.ui.desktop`, native FFI emit in this container, unchanged).
 - Previous 7-header allowlist with the new tests: transport `passed=29 failed=4`.
 - Release CLI against two local origins: cross-origin 307 POST/PUT/DELETE, 308 PUT, 302 PATCH blocked with origin B receiving 0 requests; GET 307/302 and POST/PUT 303, POST 302 reached B as a body-free GET with only `Accept`, `User-Agent` (plus client `Host`/`Connection`) and no secret; same-origin PUT/POST 307, PUT 308, PATCH 302, DELETE 301 kept method, body and all headers. 0 failures.
+
+
+## 2027-01-01 — PR #2 & PR #3 merges, Foundation PR #4, TLS audit, and Architecture Step 2
+- **PR #2 merged (`0317fc2`):** Re-verified on `f8f92c9` (`./scripts/bloodw check`: `ok: check`; `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test bloodyhttp.core bloodyhttp.security bloodyhttp.persistence bloodyhttp.transport bloodyhttp.engine bloodyhttp`: `71/71` passed).
+- **PR #3 rebased & merged (`f1c0a03`):** Rebased onto `main` (`05ad927`, 0 conflicts), re-verified (`./scripts/bloodw check`: `ok: check`; uncached headless suite: `88/88` passed), updated PR description, merged into `main`.
+- **Foundation PR #4 (`fix/foundation-packaging-bloodw`, `0407105`):** Fixed `src/ui/package.blood` (`entry: "bloodyhttp.ui.main"`) and `scripts/package_desktop_linux.sh` (`bloodyhttp.ui.main --release -o "$ROOT/bloodyhttp-gui"`), and made `scripts/bloodw` portable (`BLOOD_BIN`, `BLOOD_HOME`, `~/.blood`, `XDG_DATA_HOME`, `/data/.blood`, `/opt/blood`, `PATH` version check).
+- **Production TLS audit (Task 4):** Confirmed `tls.awslc` (`tls_shim.c` + `libanomaly_awslc_ssl`/`crypto`) requires system C headers (`/usr/include`), which are absent in this container (`/data/.local/clang-env/lib/clang/18/include/` is outside package root). Kept production TLS gate `BLOCKED` and documented the native-host verification procedure in `SECURITY.md`.
+- **Architecture Step 2 (`feat/execution-broker-architecture`):**
+  - Added `src/security/execution_policy.blood` (`ExecutionPrincipal`, `CanonicalOrigin`, `ExecutionIntent`, `ExecutionPlan`, `ExecutionDecision`, `ExecutionPolicy`, PDP `evaluate_execution_policy`, PEP `enforce_execution_decision`).
+  - Added `src/engine/execution_broker.blood` (`ExecutionBroker`, `BrokerRequest`, `BrokerOutcome`, `BrokerPlanError`) and routed `src/engine/engine.blood` + `src/app/main.blood` through `ExecutionBroker`.
+  - Added `src/engine/broker_tests.blood` and `scripts/check_architecture.sh`.
+  - Verified: `./scripts/check_architecture.sh` (`ok`), `./scripts/bloodw check` (`ok: check`), uncached headless suite (`92/92` passed).

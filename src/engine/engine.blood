@@ -10,41 +10,44 @@ pub enum ObservedOutcome {
     Failed(bloodyhttp.core.AppEvent),
 }
 
+pub fn run_observed_for_principal(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    principal: bloodyhttp.security.ExecutionPrincipal,
+    exec_policy: bloodyhttp.security.ExecutionPolicy,
+    cancel: std.tasks.CancelToken,
+) -> ObservedOutcome needs { http.Client, std.tasks.Tasks } {
+    let copied_vars: Vec<bloodyhttp.core.VariableEntry> = [
+        bloodyhttp.core.VariableEntry {
+            key: v.key.clone(),
+            value: v.value.clone(),
+            secret: v.secret,
+        }
+        for v in vars
+    ]
+    let req = BrokerRequest {
+        principal: principal.clone(),
+        workspace_name: "",
+        collection_name: "",
+        spec,
+        vars: copied_vars,
+    }
+    ExecutionBroker.execute(move req, exec_policy, cancel).outcome
+}
+
 pub fn run_observed(
     move spec: bloodyhttp.core.RequestSpec,
     vars: [bloodyhttp.core.VariableEntry],
     policy: bloodyhttp.security.SecurityPolicy,
     cancel: std.tasks.CancelToken,
 ) -> ObservedOutcome needs { http.Client, std.tasks.Tasks } {
-    let req_id = spec.id.clone()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
-    let resolved_spec = bloodyhttp.core.RequestSpec { url: resolved_url, ..spec }
-    try {
-        let observed = bloodyhttp.transport.execute_http_observed(resolved_spec, policy, cancel)?
-        let ev = bloodyhttp.core.AppEvent.RequestFinished {
-            id: req_id,
-            status: observed.summary.status,
-            elapsed_ms: observed.summary.elapsed_ms,
-        }
-        .Completed {
-            event: ev,
-            summary: observed.summary,
-            timing: observed.timing,
-        }
-    } catch {
-        bloodyhttp.transport.TransportError.Cancelled => {
-            .Cancelled(.RequestCancelled { id: req_id })
-        }
-        bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.Http(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-    }
+    run_observed_for_principal(
+        move spec,
+        vars,
+        bloodyhttp.security.ExecutionPrincipal.cli_user(),
+        bloodyhttp.security.ExecutionPolicy.from_security_policy(policy),
+        cancel,
+    )
 }
 
 pub fn run_observed_and_record(
@@ -199,7 +202,13 @@ pub fn run_observed_for_worker(
     let method_str = spec.method.to_str()
     let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
     let req_headers = spec.headers.clone()
-    let outcome = run_observed(move spec, vars, policy, cancel)
+    let outcome = run_observed_for_principal(
+        move spec,
+        vars,
+        bloodyhttp.security.ExecutionPrincipal.desktop_user(),
+        bloodyhttp.security.ExecutionPolicy.from_security_policy(policy),
+        cancel,
+    )
     if history_db_path != "" {
         match outcome {
             .Completed { summary, .. } => {

@@ -1,0 +1,178 @@
+namespace bloodyhttp.engine
+
+pub struct BrokerRequest {
+    pub principal: bloodyhttp.security.ExecutionPrincipal,
+    pub workspace_name: str,
+    pub collection_name: str,
+    pub spec: bloodyhttp.core.RequestSpec,
+    pub vars: Vec<bloodyhttp.core.VariableEntry>,
+}
+
+pub struct BrokerOutcome {
+    pub outcome: ObservedOutcome,
+    pub plan: Option<bloodyhttp.security.ExecutionPlan>,
+    pub decision: Option<bloodyhttp.security.ExecutionDecision>,
+}
+
+priv fn body_metadata(body: bloodyhttp.core.BodySpec) -> (bool, u64) {
+    match body {
+        .None => (false, 0u64),
+        .Text { body, .. } => (true, std.bytes.of_str(body).len()),
+        .Json(s) => (true, std.bytes.of_str(s).len()),
+        .Bytes { data, .. } => (true, data.len()),
+    }
+}
+
+priv fn canonicalize_url_for_plan(url: str) -> str {
+    let trimmed = url.trim()
+    try {
+        http.url_text(http.parse_url(trimmed)?)
+    } catch {
+        _ => trimmed.clone(),
+    }
+}
+
+pub enum BrokerPlanError {
+    InvalidUrl(str),
+}
+
+pub struct ExecutionBroker {}
+
+/// Builds an untrusted `ExecutionIntent` (metadata only, no secret values).
+pub fn ExecutionBroker.build_intent(req: BrokerRequest) -> bloodyhttp.security.ExecutionIntent {
+    let (has_body, body_size_bytes) = body_metadata(req.spec.body)
+    bloodyhttp.security.ExecutionIntent {
+        request_id: req.spec.id.clone(),
+        workspace_name: req.workspace_name.clone(),
+        collection_name: req.collection_name.clone(),
+        principal: req.principal.clone(),
+        method: req.spec.method.clone(),
+        raw_url: req.spec.url.clone(),
+        has_body,
+        body_size_bytes,
+        credential_aliases: [],
+    }
+}
+
+/// Plans a request: expands non-secret variables, canonicalizes URL/origin,
+/// and returns an immutable `ExecutionPlan` alongside the resolved `RequestSpec`.
+pub fn ExecutionBroker.plan_request(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    principal: bloodyhttp.security.ExecutionPrincipal,
+    workspace_name: str,
+    collection_name: str,
+    policy: bloodyhttp.security.ExecutionPolicy,
+) -> (bloodyhttp.core.RequestSpec, bloodyhttp.security.ExecutionPlan) fails { BrokerPlanError } {
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let canonical_url = canonicalize_url_for_plan(resolved_url)
+    let origin = match bloodyhttp.security.CanonicalOrigin.from_url(canonical_url) {
+        .Some(o) => o,
+        .None => fail .InvalidUrl("cannot determine canonical origin for URL '${canonical_url}'"),
+    }
+    let method = spec.method.clone()
+    let (has_body, body_size_bytes) = body_metadata(spec.body)
+    let fingerprint = bloodyhttp.security.compute_plan_fingerprint(
+        principal,
+        method,
+        canonical_url,
+        body_size_bytes,
+        policy.policy_version,
+    )
+    let plan = bloodyhttp.security.ExecutionPlan {
+        request_id: spec.id.clone(),
+        workspace_name: workspace_name.clone(),
+        collection_name: collection_name.clone(),
+        principal: principal.clone(),
+        method,
+        canonical_url: canonical_url.clone(),
+        origin,
+        has_body,
+        body_size_bytes,
+        max_response_bytes: policy.security_policy.max_response_bytes,
+        fingerprint,
+        policy_version: policy.policy_version,
+    }
+    let resolved_spec = bloodyhttp.core.RequestSpec { url: canonical_url, ..spec }
+    (resolved_spec, plan)
+}
+
+/// Single trusted execution boundary:
+/// 1. Plan & normalize request
+/// 2. Evaluate deterministic PDP (`evaluate_execution_policy`)
+/// 3. Enforce PEP (`enforce_execution_decision`) — fail closed before transport
+/// 4. Dispatch through `bloodyhttp.transport.execute_http_observed`
+pub fn ExecutionBroker.execute(
+    move req: BrokerRequest,
+    policy: bloodyhttp.security.ExecutionPolicy,
+    cancel: std.tasks.CancelToken,
+) -> BrokerOutcome needs { http.Client, std.tasks.Tasks } {
+    let req_id = req.spec.id.clone()
+    let (resolved_spec, plan) = try {
+        ExecutionBroker.plan_request(
+            move req.spec,
+            req.vars.view_of(),
+            req.principal,
+            req.workspace_name,
+            req.collection_name,
+            policy,
+        )?
+    } catch {
+        BrokerPlanError.InvalidUrl(err_msg) => {
+            return BrokerOutcome {
+                outcome: .Failed(.RequestFailed { id: req_id, error: err_msg }),
+                plan: .None,
+                decision: .None,
+            }
+        }
+    }
+
+    let decision = bloodyhttp.security.evaluate_execution_policy(plan, policy)
+    match bloodyhttp.security.enforce_execution_decision(decision, plan) {
+        .Some(deny_reason) => {
+            return BrokerOutcome {
+                outcome: .Failed(.RequestFailed { id: req_id, error: deny_reason }),
+                plan: .Some(plan),
+                decision: .Some(decision),
+            }
+        }
+        .None => {}
+    }
+
+    let outcome = try {
+        let observed = bloodyhttp.transport.execute_http_observed(
+            resolved_spec,
+            policy.security_policy,
+            cancel,
+        )?
+        let ev = bloodyhttp.core.AppEvent.RequestFinished {
+            id: req_id,
+            status: observed.summary.status,
+            elapsed_ms: observed.summary.elapsed_ms,
+        }
+        ObservedOutcome.Completed {
+            event: ev,
+            summary: observed.summary,
+            timing: observed.timing,
+        }
+    } catch {
+        bloodyhttp.transport.TransportError.Cancelled => {
+            ObservedOutcome.Cancelled(.RequestCancelled { id: req_id })
+        }
+        bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
+            ObservedOutcome.Failed(.RequestFailed { id: req_id, error: msg })
+        }
+        bloodyhttp.transport.TransportError.Http(msg) => {
+            ObservedOutcome.Failed(.RequestFailed { id: req_id, error: msg })
+        }
+        bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
+            ObservedOutcome.Failed(.RequestFailed { id: req_id, error: msg })
+        }
+    }
+
+    BrokerOutcome {
+        outcome,
+        plan: .Some(plan),
+        decision: .Some(decision),
+    }
+}

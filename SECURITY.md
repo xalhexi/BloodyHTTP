@@ -24,7 +24,18 @@
 4. **TLS Status (`BLOCKED` for public production release):**
    - Certificate verification is enabled by default via system trust roots (`std.sys.TlsRoots`).
    - Currently wired with `tls.Unaudited` in `src/ui/desktop.blood:1624` and `src/app/main.blood:490`; no `tls.Disabled` or `verify_cert: false` bypass exists anywhere in `src/`.
-   - Blood `v0.0.29` `share/guide/packages.md` (line 94) explicitly documents `tls.Unaudited` as intended for **tests** and `tls.awslc` (`allow_ffi: true`) for **real apps**. Production release remains `BLOCKED` until `tls.awslc` is linked and verified on a standard Ubuntu 24.04 / Zorin OS 18 host.
+   - Blood `v0.0.29` `share/guide/packages.md` (line 94) and `share/guide/http.md` (line 40) specify `tls.awslc` (`Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }`, `provide { tls.awslc.Sys, tls.awslc.Live }`) for real apps and reserve `tls.Unaudited` for tests.
+   - **Exact container blocker:** `tls.awslc` compiles `tls_shim.c` (`#include <limits.h>`, `<stdatomic.h>`, `<stddef.h>`, `<stdint.h>`, `<stdlib.h>`, `<string.h>`, `<time.h>`) against `libanomaly_awslc_ssl` and `libanomaly_awslc_crypto`. This container has no `/usr/include` and routes `clang` through `/data/.local/clang-env/lib/clang/18/include/`, which Blood's external-package FFI checker refuses as outside the package root.
+   - **Native host verification procedure (Ubuntu 24.04 / Zorin OS 18):**
+     1. Install system C/Wayland/GL dev headers (`clang`, `libc6-dev`, `libwayland-dev`, `libx11-dev`, `libgl-dev`, `libvulkan-dev`).
+     2. Wire `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }` in `src/app/package.blood` and `src/ui/package.blood`, and `provide { tls.awslc.Sys, tls.awslc.Live }` in `src/app/main.blood` and `src/ui/desktop.blood`.
+     3. Run `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test`, build release binaries, and test live HTTPS/WSS against valid, expired, untrusted-CA, and hostname-mismatched certificates.
+   - Production release remains `BLOCKED` until `tls.awslc` is linked and those four certificate checks pass on a native host.
+
+5. **Execution Broker & Policy Enforcement (`src/security/execution_policy.blood`, `src/engine/execution_broker.blood`):**
+   - Typed `ExecutionPrincipal`, `ExecutionIntent`, `ExecutionPlan`, `ExecutionDecision`, and `ExecutionPolicy`.
+   - Deterministic PDP (`evaluate_execution_policy`) and fail-closed PEP (`enforce_execution_decision`) enforce URL/network rules, origin allowlists, and agent write-method approval gates before `bloodyhttp.transport` is invoked.
+   - CLI (`src/app/`) and Desktop (`src/ui/`) both route HTTP execution through `bloodyhttp.engine` (`ExecutionBroker`), verified by `scripts/check_architecture.sh` and `broker_tests.blood`.
 
 ## Credentials, History & Exports
 

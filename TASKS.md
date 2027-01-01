@@ -35,4 +35,6 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 ## PR-08 — Release Candidate & Independent Verification (`BLOCKED`)
 - [ ] **PR08-01** (`BLOCKED`): Final release gate waits for PR-02, PR-03, PR-06, and PR-07 verification on Ubuntu 24.04 / Zorin OS 18.
 
-- [x] **PR01-06** (`VERIFIED`): Redirect `Location` values (path-relative, query-only, fragment-only, origin-relative, network-path, absolute) resolve with `http.resolve_location`. Regression tests in `src/transport/redirect_tests.blood`.
+- [x] **PR01-06** (`VERIFIED`): Redirect `Location` values (path-relative, query-only, fragment-only, origin-relative, network-path, absolute) resolve with `http.resolve_location`. Regression tests in `src/transport/redirect_tests.blood` (merged in PR #2).
+- [x] **PR01-07** (`VERIFIED`): RFC 9110 redirect method/body/fragment/total-timeout rules and cross-origin replay/header-allowlist protections (merged in PR #3).
+- [x] **ARCH-02** (`VERIFIED`): Shared `ExecutionBroker`, typed `ExecutionPrincipal` / `ExecutionIntent` / `ExecutionPlan` / `ExecutionDecision` / `ExecutionPolicy` (PDP/PEP), common CLI/Desktop execution path, and architectural boundary checks (`scripts/check_architecture.sh`, `src/engine/broker_tests.blood`).

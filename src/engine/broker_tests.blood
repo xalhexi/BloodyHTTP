@@ -1,0 +1,212 @@
+namespace bloodyhttp.engine
+
+test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write approval" {
+    let cli = bloodyhttp.security.ExecutionPrincipal.cli_user()
+    let agent = bloodyhttp.security.ExecutionPrincipal.local_agent("agent-1")
+
+    let spec_get = bloodyhttp.core.RequestSpec.get("r1", "https://api.example.com:443/v1/items")
+    let (_, plan_get) = ExecutionBroker.plan_request(
+        move spec_get,
+        [],
+        cli,
+        "ws",
+        "col",
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )?
+    assert plan_get.origin.to_str() == "https://api.example.com"
+    let dec_get = bloodyhttp.security.evaluate_execution_policy(
+        plan_get,
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )
+    assert dec_get.outcome == .Permit
+    assert dec_get.rule_id == "POL-ALLOW-01"
+
+    // Private IP blocked in strict mode (SEC-URL-01)
+    let spec_priv = bloodyhttp.core.RequestSpec.get("r2", "http://127.0.0.1:8080/admin")
+    let (_, plan_priv) = ExecutionBroker.plan_request(
+        move spec_priv,
+        [],
+        bloodyhttp.security.ExecutionPrincipal.cli_user(),
+        "ws",
+        "col",
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )?
+    let dec_priv = bloodyhttp.security.evaluate_execution_policy(
+        plan_priv,
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )
+    assert dec_priv.outcome == .Deny
+    assert dec_priv.rule_id == "SEC-URL-01"
+
+    // Origin allowlist enforced fail-closed (POL-ORIGIN-01)
+    let allow_pol = bloodyhttp.security.ExecutionPolicy {
+        policy_version: 1u32,
+        security_policy: bloodyhttp.security.SecurityPolicy.strict(),
+        allow_interactive_approval: true,
+        require_approval_for_writes_by_agents: true,
+        allowed_origins: ["https://allowed.example.com"],
+    }
+    let dec_origin = bloodyhttp.security.evaluate_execution_policy(plan_get, allow_pol)
+    assert dec_origin.outcome == .Deny
+    assert dec_origin.rule_id == "POL-ORIGIN-01"
+
+    // Agent write requires approval when interactive, or denies when non-interactive
+    let spec_post = bloodyhttp.core.RequestSpec {
+        method: .Post,
+        body: .Json(r#"{"x":1}"#),
+        ..bloodyhttp.core.RequestSpec.get("r3", "https://api.example.com/v1/items")
+    }
+    let (_, plan_post) = ExecutionBroker.plan_request(
+        move spec_post,
+        [],
+        agent,
+        "ws",
+        "col",
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )?
+    let dec_agent_interactive = bloodyhttp.security.evaluate_execution_policy(
+        plan_post,
+        bloodyhttp.security.ExecutionPolicy.strict(),
+    )
+    assert dec_agent_interactive.outcome == .RequiresApproval
+    assert dec_agent_interactive.rule_id == "POL-AGENT-WRITE-01"
+
+    let noninteractive_pol = bloodyhttp.security.ExecutionPolicy {
+        policy_version: 1u32,
+        security_policy: bloodyhttp.security.SecurityPolicy.strict(),
+        allow_interactive_approval: false,
+        require_approval_for_writes_by_agents: true,
+        allowed_origins: [],
+    }
+    let dec_agent_ci = bloodyhttp.security.evaluate_execution_policy(plan_post, noninteractive_pol)
+    assert dec_agent_ci.outcome == .Deny
+    assert dec_agent_ci.rule_id == "POL-AGENT-WRITE-01"
+}
+
+test "PEP fails closed on decision fingerprint or policy version mismatch" {
+    let spec = bloodyhttp.core.RequestSpec.get("r1", "https://api.example.com/v1/health")
+    let pol = bloodyhttp.security.ExecutionPolicy.strict()
+    let (_, plan) = ExecutionBroker.plan_request(
+        move spec,
+        [],
+        bloodyhttp.security.ExecutionPrincipal.cli_user(),
+        "ws",
+        "col",
+        pol,
+    )?
+    let valid_dec = bloodyhttp.security.evaluate_execution_policy(plan, pol)
+    assert bloodyhttp.security.enforce_execution_decision(valid_dec, plan) == .None
+
+    let tampered_fp = bloodyhttp.security.ExecutionDecision {
+        fingerprint: "tampered",
+        ..valid_dec.clone()
+    }
+    assert bloodyhttp.security.enforce_execution_decision(tampered_fp, plan) != .None
+
+    let tampered_ver = bloodyhttp.security.ExecutionDecision {
+        policy_version: 999u32,
+        ..valid_dec
+    }
+    assert bloodyhttp.security.enforce_execution_decision(tampered_ver, plan) != .None
+}
+
+test "ExecutionBroker blocks denied and unapproved agent requests before transport" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/ok", 200u16, r#"{"ok":true}"#)
+        http.ClientStubCtrl.on_post("/mutate", 200u16, r#"{"mutated":true}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        // 1. Denied private IP in Strict never reaches http.Client
+        let deny_req = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec.get("b1", "http://127.0.0.1/ok"),
+            vars: [],
+        }
+        let res_deny = ExecutionBroker.execute(
+            move deny_req,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res_deny.outcome {
+            .Failed(_) => {}
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        // 2. Unapproved MCP agent write never reaches http.Client
+        let agent_req = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.mcp_client("mcp-1"),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec {
+                method: .Post,
+                body: .Json("{}"),
+                ..bloodyhttp.core.RequestSpec.get("b2", "https://api.example.com/mutate")
+            },
+            vars: [],
+        }
+        let res_agent = ExecutionBroker.execute(
+            move agent_req,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res_agent.outcome {
+            .Failed(_) => {}
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        // 3. Permitted CLI GET executes exactly once through transport
+        let ok_req = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec.get("b3", "https://api.example.com/ok"),
+            vars: [],
+        }
+        let res_ok = ExecutionBroker.execute(
+            move ok_req,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res_ok.outcome {
+            .Completed { summary, .. } => assert summary.status == 200u16,
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}
+
+test "architectural boundary: frontends do not bypass ExecutionBroker" {
+    provide { std.sys.Host } {
+        let forbidden = [
+            "bloodyhttp.transport.execute_http",
+            "http.Client.open",
+            "http.Client.execute",
+            "http.Client.get",
+            "http.Client.post",
+            "http.Client.put",
+            "http.Client.patch",
+            "http.Client.delete",
+            "http.Client.head",
+        ]
+        let frontend_files = [
+            "src/app/main.blood",
+            "src/app/studio_controller.blood",
+            "src/app/test_runner.blood",
+            "src/ui/desktop.blood",
+        ]
+        for path in frontend_files {
+            if std.sys.Fs.exists(path)? {
+                let contents = std.sys.Fs.read_text(path)?
+                for pat in forbidden {
+                    assert !std.text.contains(contents, pat)
+                }
+            }
+        }
+    }
+}

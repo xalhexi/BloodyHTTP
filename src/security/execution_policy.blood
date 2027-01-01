@@ -1,0 +1,423 @@
+namespace bloodyhttp.security
+
+/// Identifies the source requesting an execution operation.
+@derive(Copy, Eq)
+pub enum PrincipalKind {
+    HumanDesktop,
+    CliInvocation,
+    CiProfile,
+    LocalAgentProfile,
+    McpClientProfile,
+}
+
+pub fn PrincipalKind.to_str(k: PrincipalKind) -> str {
+    match k {
+        .HumanDesktop => "human_desktop",
+        .CliInvocation => "cli_invocation",
+        .CiProfile => "ci_profile",
+        .LocalAgentProfile => "local_agent",
+        .McpClientProfile => "mcp_client",
+    }
+}
+
+pub fn PrincipalKind.is_agent(k: PrincipalKind) -> bool {
+    match k {
+        .LocalAgentProfile => true,
+        .McpClientProfile => true,
+        _ => false,
+    }
+}
+
+/// Authenticated or locally-bound principal requesting an operation.
+pub struct ExecutionPrincipal {
+    pub id: str,
+    pub kind: PrincipalKind,
+    pub trusted_local_session: bool,
+}
+
+pub fn ExecutionPrincipal.desktop_user() -> ExecutionPrincipal {
+    ExecutionPrincipal {
+        id: "local-desktop-user",
+        kind: .HumanDesktop,
+        trusted_local_session: true,
+    }
+}
+
+pub fn ExecutionPrincipal.cli_user() -> ExecutionPrincipal {
+    ExecutionPrincipal {
+        id: "local-cli-user",
+        kind: .CliInvocation,
+        trusted_local_session: true,
+    }
+}
+
+pub fn ExecutionPrincipal.ci_profile(id: str) -> ExecutionPrincipal {
+    ExecutionPrincipal {
+        id: id.clone(),
+        kind: .CiProfile,
+        trusted_local_session: false,
+    }
+}
+
+pub fn ExecutionPrincipal.local_agent(id: str) -> ExecutionPrincipal {
+    ExecutionPrincipal {
+        id: id.clone(),
+        kind: .LocalAgentProfile,
+        trusted_local_session: false,
+    }
+}
+
+pub fn ExecutionPrincipal.mcp_client(id: str) -> ExecutionPrincipal {
+    ExecutionPrincipal {
+        id: id.clone(),
+        kind: .McpClientProfile,
+        trusted_local_session: false,
+    }
+}
+
+/// Canonical `(scheme, host, port)` origin tuple.
+pub struct CanonicalOrigin {
+    pub scheme: str,
+    pub host: str,
+    pub port: u16,
+}
+
+priv fn default_port_for_scheme(scheme: str) -> u16 {
+    if scheme == "https" || scheme == "wss" {
+        443u16
+    } else if scheme == "http" || scheme == "ws" {
+        80u16
+    } else {
+        0u16
+    }
+}
+
+priv fn parse_u16_port(s: str) -> Option<u16> {
+    let raw = std.bytes.of_str(s)
+    if raw.len() == 0u64 {
+        return .None
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        val = val * 10u64 + (ch - 48u8).to_u64()
+        if val > 65535u64 {
+            return .None
+        }
+        i += 1u64
+    }
+    if val == 0u64 {
+        return .None
+    }
+    .Some(val.to_u16())
+}
+
+priv fn extract_port_from_authority(auth: str, scheme: str) -> Option<u16> {
+    let raw = std.bytes.of_str(auth)
+    if raw.len() == 0u64 {
+        return .None
+    }
+    if raw[0] == 91u8 {
+        // Bracketed IPv6: [::1]:8443
+        let i: u64 = 1u64
+        while i < raw.len() && raw[i] != 93u8 {
+            i += 1u64
+        }
+        if i >= raw.len() {
+            return .None
+        }
+        if i + 1u64 < raw.len() {
+            if raw[i + 1u64] != 58u8 {
+                return .None
+            }
+            return parse_u16_port(auth[i + 2u64..raw.len()])
+        }
+        return .Some(default_port_for_scheme(scheme))
+    }
+    let colon_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 58u8 {
+            colon_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    match colon_idx {
+        .Some(idx) => parse_u16_port(auth[idx + 1u64..raw.len()]),
+        .None => .Some(default_port_for_scheme(scheme)),
+    }
+}
+
+pub fn CanonicalOrigin.from_url(url: str) -> Option<CanonicalOrigin> {
+    let scheme = extract_scheme(url)
+    if scheme == "" {
+        return .None
+    }
+    let host = extract_host(url)
+    if host == "" {
+        return .None
+    }
+    let auth = extract_authority(url)
+    let port = match extract_port_from_authority(auth, scheme) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if port == 0u16 {
+        return .None
+    }
+    .Some(CanonicalOrigin { scheme, host, port })
+}
+
+pub fn CanonicalOrigin.to_str(o: CanonicalOrigin) -> str {
+    let default_p = default_port_for_scheme(o.scheme)
+    let host_disp = if std.text.contains(o.host, ":") {
+        "[${o.host}]"
+    } else {
+        o.host.clone()
+    }
+    if o.port == default_p {
+        "${o.scheme}://${host_disp}"
+    } else {
+        "${o.scheme}://${host_disp}:${o.port}"
+    }
+}
+
+pub fn CanonicalOrigin.same_origin(a: CanonicalOrigin, b: CanonicalOrigin) -> bool {
+    a.scheme == b.scheme && a.host == b.host && a.port == b.port
+}
+
+/// Untrusted request intent metadata (never contains resolved secret values).
+pub struct ExecutionIntent {
+    pub request_id: str,
+    pub workspace_name: str,
+    pub collection_name: str,
+    pub principal: ExecutionPrincipal,
+    pub method: bloodyhttp.core.HttpMethod,
+    pub raw_url: str,
+    pub has_body: bool,
+    pub body_size_bytes: u64,
+    pub credential_aliases: Vec<str>,
+}
+
+/// Immutable normalized execution plan produced by the request planner.
+pub struct ExecutionPlan {
+    pub request_id: str,
+    pub workspace_name: str,
+    pub collection_name: str,
+    pub principal: ExecutionPrincipal,
+    pub method: bloodyhttp.core.HttpMethod,
+    pub canonical_url: str,
+    pub origin: CanonicalOrigin,
+    pub has_body: bool,
+    pub body_size_bytes: u64,
+    pub max_response_bytes: u64,
+    pub fingerprint: str,
+    pub policy_version: u32,
+}
+
+/// Deterministic FNV-1a 32-bit fingerprint (masked in u64 to avoid overflow) over normalized plan fields.
+pub fn compute_plan_fingerprint(
+    principal: ExecutionPrincipal,
+    method: bloodyhttp.core.HttpMethod,
+    canonical_url: str,
+    body_size_bytes: u64,
+    policy_version: u32,
+) -> str {
+    let payload = "${principal.kind.to_str()}|${principal.id}|${method.to_str()}|${canonical_url}|${body_size_bytes}|v${policy_version}"
+    let raw = std.bytes.of_str(payload)
+    let h: u64 = 2166136261u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        h = ((h ^ raw[i].to_u64()) * 16777619u64) & 4294967295u64
+        i += 1u64
+    }
+    "${h}"
+}
+
+@derive(Copy, Eq)
+pub enum DecisionOutcome {
+    Permit,
+    Deny,
+    RequiresApproval,
+}
+
+pub fn DecisionOutcome.to_str(o: DecisionOutcome) -> str {
+    match o {
+        .Permit => "PERMIT",
+        .Deny => "DENY",
+        .RequiresApproval => "REQUIRES_APPROVAL",
+    }
+}
+
+pub struct ExecutionDecision {
+    pub decision_id: str,
+    pub outcome: DecisionOutcome,
+    pub rule_id: str,
+    pub reason_code: str,
+    pub reason: str,
+    pub policy_version: u32,
+    pub fingerprint: str,
+}
+
+/// Versioned policy configuration evaluated deterministically by the PDP.
+pub struct ExecutionPolicy {
+    pub policy_version: u32,
+    pub security_policy: SecurityPolicy,
+    pub allow_interactive_approval: bool,
+    pub require_approval_for_writes_by_agents: bool,
+    pub allowed_origins: Vec<str>,
+}
+
+pub fn ExecutionPolicy.from_security_policy(p: SecurityPolicy) -> ExecutionPolicy {
+    ExecutionPolicy {
+        policy_version: 1u32,
+        security_policy: p,
+        allow_interactive_approval: true,
+        require_approval_for_writes_by_agents: true,
+        allowed_origins: [],
+    }
+}
+
+pub fn ExecutionPolicy.strict() -> ExecutionPolicy {
+    ExecutionPolicy.from_security_policy(SecurityPolicy.strict())
+}
+
+pub fn ExecutionPolicy.local_dev() -> ExecutionPolicy {
+    ExecutionPolicy.from_security_policy(SecurityPolicy.local_dev())
+}
+
+priv fn is_write_method(m: bloodyhttp.core.HttpMethod) -> bool {
+    match m {
+        .Post => true,
+        .Put => true,
+        .Patch => true,
+        .Delete => true,
+        _ => false,
+    }
+}
+
+priv fn origin_in_allowlist(origin_str: str, allowlist: [str]) -> bool {
+    for allowed in allowlist {
+        match CanonicalOrigin.from_url(allowed) {
+            .Some(parsed) => {
+                if parsed.to_str() == origin_str {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+/// Policy Decision Point (PDP): deterministically evaluates an `ExecutionPlan`.
+pub fn evaluate_execution_policy(
+    plan: ExecutionPlan,
+    policy: ExecutionPolicy,
+) -> ExecutionDecision {
+    let dec_id = "dec-${plan.request_id}-${plan.fingerprint}"
+
+    // 1. Hard-coded non-overridable URL & network destination checks.
+    match validate_request_url(plan.canonical_url, policy.security_policy) {
+        .Some(reason) => {
+            return ExecutionDecision {
+                decision_id: dec_id,
+                outcome: .Deny,
+                rule_id: "SEC-URL-01",
+                reason_code: "URL_POLICY_VIOLATION",
+                reason,
+                policy_version: policy.policy_version,
+                fingerprint: plan.fingerprint.clone(),
+            }
+        }
+        .None => {}
+    }
+
+    // 2. Plan policy version must match active policy version.
+    if plan.policy_version != policy.policy_version {
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome: .Deny,
+            rule_id: "POL-REV-01",
+            reason_code: "POLICY_VERSION_MISMATCH",
+            reason: "execution plan policy version does not match active policy",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+
+    // 3. Explicit origin allowlist (when configured, fail closed).
+    if policy.allowed_origins.len() > 0u64 {
+        let origin_str = plan.origin.to_str()
+        if !origin_in_allowlist(origin_str, policy.allowed_origins.view_of()) {
+            return ExecutionDecision {
+                decision_id: dec_id,
+                outcome: .Deny,
+                rule_id: "POL-ORIGIN-01",
+                reason_code: "ORIGIN_NOT_ALLOWLISTED",
+                reason: "origin '${origin_str}' is not in the policy allowlist",
+                policy_version: policy.policy_version,
+                fingerprint: plan.fingerprint.clone(),
+            }
+        }
+    }
+
+    // 4. Agent/MCP principals require explicit approval (or deny if non-interactive) for writes.
+    if plan.principal.kind.is_agent()
+        && policy.require_approval_for_writes_by_agents
+        && is_write_method(plan.method)
+    {
+        let outcome = if policy.allow_interactive_approval {
+            DecisionOutcome.RequiresApproval
+        } else {
+            DecisionOutcome.Deny
+        }
+        let reason_code = if policy.allow_interactive_approval {
+            "AGENT_WRITE_REQUIRES_APPROVAL"
+        } else {
+            "AGENT_WRITE_DENIED_NONINTERACTIVE"
+        }
+        return ExecutionDecision {
+            decision_id: dec_id,
+            outcome,
+            rule_id: "POL-AGENT-WRITE-01",
+            reason_code,
+            reason: "write method '${plan.method.to_str()}' by agent principal '${plan.principal.id}' requires human approval",
+            policy_version: policy.policy_version,
+            fingerprint: plan.fingerprint.clone(),
+        }
+    }
+
+    ExecutionDecision {
+        decision_id: dec_id,
+        outcome: .Permit,
+        rule_id: "POL-ALLOW-01",
+        reason_code: "PERMITTED",
+        reason: "request permitted by execution policy",
+        policy_version: policy.policy_version,
+        fingerprint: plan.fingerprint.clone(),
+    }
+}
+
+/// Policy Enforcement Point (PEP): fails closed unless `Permit` matches the exact plan.
+pub fn enforce_execution_decision(
+    decision: ExecutionDecision,
+    plan: ExecutionPlan,
+) -> Option<str> {
+    if decision.fingerprint != plan.fingerprint {
+        return .Some("execution denied: decision fingerprint mismatch")
+    }
+    if decision.policy_version != plan.policy_version {
+        return .Some("execution denied: policy revision mismatch")
+    }
+    match decision.outcome {
+        .Permit => .None,
+        .RequiresApproval => .Some("execution blocked pending human approval: ${decision.reason}"),
+        .Deny => .Some("execution denied (${decision.rule_id}): ${decision.reason}"),
+    }
+}
