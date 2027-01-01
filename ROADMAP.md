@@ -16,4 +16,4 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 
 ### Newly identified follow-up
 
-- **PR01-06 — Relative redirect resolution (`NOT STARTED`):** `resolve_redirect_target` currently handles absolute and root-relative locations, but does not correctly resolve path-relative (`../next`), query-only (`?page=2`), and fragment-only (`#section`) `Location` values against the current URL. Add standards-compliant resolution and regression tests before marking PR-01 fully verified. This was found during the independent source review; no behavior change is claimed yet.
+- **PR01-06 — Relative redirect resolution (`VERIFIED`):** `resolve_redirect_target` delegates to Blood `http.resolve_location` (RFC 9110 section 10.2.2). Origin comparison uses the same canonical spelling. Covered by `src/transport/redirect_tests.blood`.

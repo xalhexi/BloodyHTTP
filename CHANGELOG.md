@@ -1,5 +1,9 @@
 # CHANGELOG.md
 
+## Unreleased
+- Fixed path-relative, query-only, and fragment-only HTTP redirects resolving against the origin instead of the current URL (PR01-06).
+- Redirect `Location` values with userinfo, whitespace or control bytes, or a non-HTTP scheme are now rejected.
+
 ## v1.0.0 (2027-01-01)
 
 > **Release status:** implementation milestone only. This changelog entry does not indicate that a public production release has been approved or published. See [ROADMAP.md](ROADMAP.md); PR-08 remains blocked until all production gates are verified.

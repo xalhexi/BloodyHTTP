@@ -245,3 +245,10 @@
 - Executed `bash -n` against a local temporary copy of the exact updated `scripts/package_desktop_linux.sh`: passed.
 - Corrected the Git file mode of `scripts/package_desktop_linux.sh` to executable (`100755`); the initial PR commit had inadvertently changed it to non-executable (`100644`).
 - No Blood compilation, unit suite, TLS native link, GUI launch, or installer integration test was possible in this environment.
+
+## 2027-01-01 — PR01-06 relative redirect resolution
+- Replaced the hand-written origin concatenation with `http.resolve_location`; canonicalized the current URL before downgrade and credential-stripping checks.
+- Blood `v0.0.29`: `./scripts/bloodw check` -> `ok: check`; `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test` -> `72/72` (baseline `65/65`). The 7 new tests fail against the old resolver.
+- Live check with the release CLI against a local Python server (`--local-dev`, plain HTTP): path-relative, query-only, root-relative, and relative-with-fragment redirects reached the expected paths.
+- Open finding: `scripts/package_desktop_linux.sh` builds `bloodyhttp.ui.desktop`, which fails; `bloodyhttp.ui.main` builds on Ubuntu 24.04.5.
+- Open finding: both shipping `main` functions provide `tls.Unaudited`.
