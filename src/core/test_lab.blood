@@ -1,0 +1,438 @@
+namespace bloodyhttp.core
+
+pub enum AssertionTarget {
+    StatusCode,
+    ResponseTimeMs,
+    Header(str),
+    BodyText,
+    JsonPath(str),
+}
+
+pub enum AssertionOp {
+    Equals(str),
+    NotEquals(str),
+    Contains(str),
+    LessThanMs(u64),
+    Exists,
+}
+
+pub struct AssertionRule {
+    pub name: str,
+    pub target: AssertionTarget,
+    pub op: AssertionOp,
+}
+
+pub fn AssertionRule.new(name: str, target: AssertionTarget, op: AssertionOp) -> AssertionRule {
+    AssertionRule { name: name.clone(), target: target.clone(), op: op.clone() }
+}
+
+pub struct AssertionResult {
+    pub name: str,
+    pub passed: bool,
+    pub actual: str,
+    pub message: str,
+}
+
+pub enum ExtractionSource {
+    StatusCode,
+    Header(str),
+    BodyText,
+    JsonPath(str),
+}
+
+pub struct ExtractionRule {
+    pub var_name: str,
+    pub source: ExtractionSource,
+    pub secret: bool,
+}
+
+pub fn ExtractionRule.new(var_name: str, source: ExtractionSource, secret: bool) -> ExtractionRule {
+    ExtractionRule { var_name: var_name.clone(), source: source.clone(), secret }
+}
+
+pub struct TestStep {
+    pub request: RequestSpec,
+    pub assertions: Vec<AssertionRule>,
+    pub extractions: Vec<ExtractionRule>,
+}
+
+pub fn TestStep.new(move request: RequestSpec) -> TestStep {
+    TestStep {
+        request,
+        assertions: [],
+        extractions: [],
+    }
+}
+
+pub struct StepOutcome {
+    pub request_id: str,
+    pub request_name: str,
+    pub executed: bool,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub error: Option<str>,
+    pub assertion_results: Vec<AssertionResult>,
+    pub extracted_keys: Vec<str>,
+    pub passed: bool,
+}
+
+pub struct CollectionRunReport {
+    pub collection_name: str,
+    pub total_steps: u64,
+    pub passed_steps: u64,
+    pub failed_steps: u64,
+    pub total_assertions: u64,
+    pub passed_assertions: u64,
+    pub step_outcomes: Vec<StepOutcome>,
+}
+
+priv fn parse_u64_ascii(s: str) -> Option<u64> {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0u64 {
+        return .None
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch = b[i]
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        val = val * 10u64 + (ch - 48u8).to_u64()
+        i += 1u64
+    }
+    .Some(val)
+}
+
+priv fn cursor_to_scalar_str(c: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let k = c.kind()?
+    match k {
+        .Str => .Some(c.as_str()?),
+        .Bool => {
+            if c.as_bool()? { .Some("true") } else { .Some("false") }
+        }
+        .Number => {
+            let raw = c.raw()?
+            let buf = std.bytes.Bytes.new()
+            buf.push_bytes(raw)
+            try { .Some(buf.to_str()?) } catch { std.Malformed { .. } => .None }
+        }
+        .Null => .Some("null"),
+        _ => {
+            let raw = c.raw()?
+            let buf = std.bytes.Bytes.new()
+            buf.push_bytes(raw)
+            try { .Some(buf.to_str()?) } catch { std.Malformed { .. } => .None }
+        }
+    }
+}
+
+priv fn step_json_cursor(cur: std.json.Cursor, seg: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let k = cur.kind()?
+    match k {
+        .Object => cur.opt_field(seg)?,
+        .Array => {
+            match parse_u64_ascii(seg) {
+                .Some(arr_idx) => .Some(cur.index(arr_idx)?),
+                .None => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn read_next_segment(path: str, start: u64) -> (str, u64) {
+    let bytes = std.bytes.of_str(path)
+    let buf = std.bytes.Bytes.new()
+    let i = start
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 46u8 {
+            let seg = buf.to_str() ?? ""
+            return (seg.clone(), i + 1u64)
+        }
+        if b != 32u8 {
+            buf.push_byte(b)
+        }
+        i += 1u64
+    }
+    let seg = buf.to_str() ?? ""
+    (seg.clone(), i + 1u64)
+}
+
+priv fn extract_json_path_at(
+    cur: std.json.Cursor,
+    path: str,
+    pos: u64,
+    path_len: u64,
+) -> Option<str> fails { std.json.Bad } {
+    if pos > path_len {
+        return cursor_to_scalar_str(cur)?
+    }
+    let (seg, next_pos) = read_next_segment(path, pos)
+    if seg == "" {
+        return extract_json_path_at(cur, path, next_pos, path_len)?
+    }
+    match step_json_cursor(cur, seg)? {
+        .Some(next_c) => extract_json_path_at(next_c, path, next_pos, path_len)?,
+        .None => .None,
+    }
+}
+
+/// Extracts a dot-separated JSON path (e.g. `user.name` or `items.0.id`) from `raw_json`.
+pub fn extract_json_path(raw_json: str, path: str) -> Option<str> {
+    let trimmed = raw_json.trim().clone()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    if path.trim().len() == 0u64 {
+        return .None
+    }
+
+    try {
+        let json_bytes = std.bytes.of_str(trimmed)
+        let cur = std.json.Cursor.new(json_bytes)
+        let path_len = std.bytes.of_str(path).len()
+        extract_json_path_at(cur, path, 0u64, path_len)?
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn find_header_ci(headers: [KeyValue], name: str) -> Option<str> {
+    for h in headers {
+        if h.enabled && h.key.len() == name.len() && contains_ascii_ci(h.key, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn body_to_str(body: [u8]) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(body)
+    buf.to_str() ?? ""
+}
+
+/// Evaluates a single assertion rule against a `ResponseSummary`.
+pub fn evaluate_assertion(summary: ResponseSummary, rule: AssertionRule) -> AssertionResult {
+    let actual_opt: Option<str> = match rule.target {
+        .StatusCode => .Some("${summary.status}"),
+        .ResponseTimeMs => .Some("${summary.elapsed_ms}"),
+        .Header(hdr) => find_header_ci(summary.headers.view_of(), hdr),
+        .BodyText => .Some(body_to_str(summary.body.view_of())),
+        .JsonPath(path) => {
+            let text = body_to_str(summary.body.view_of())
+            extract_json_path(text, path)
+        }
+    }
+
+    match rule.op {
+        .Exists => {
+            match actual_opt {
+                .Some(val) => AssertionResult {
+                    name: rule.name.clone(),
+                    passed: true,
+                    actual: val,
+                    message: "ok",
+                },
+                .None => AssertionResult {
+                    name: rule.name.clone(),
+                    passed: false,
+                    actual: "<missing>",
+                    message: "expected value to exist",
+                },
+            }
+        }
+        .Equals(expected) => {
+            match actual_opt {
+                .Some(val) => {
+                    let ok = val == expected
+                    let msg = if ok { "ok" } else { "expected '${expected}', got '${val}'" }
+                    AssertionResult {
+                        name: rule.name.clone(),
+                        passed: ok,
+                        actual: val,
+                        message: msg,
+                    }
+                }
+                .None => AssertionResult {
+                    name: rule.name.clone(),
+                    passed: false,
+                    actual: "<missing>",
+                    message: "expected '${expected}', got <missing>",
+                },
+            }
+        }
+        .NotEquals(unexpected) => {
+            match actual_opt {
+                .Some(val) => {
+                    let ok = val != unexpected
+                    let msg = if ok { "ok" } else { "expected value != '${unexpected}'" }
+                    AssertionResult {
+                        name: rule.name.clone(),
+                        passed: ok,
+                        actual: val,
+                        message: msg,
+                    }
+                }
+                .None => AssertionResult {
+                    name: rule.name.clone(),
+                    passed: true,
+                    actual: "<missing>",
+                    message: "ok",
+                },
+            }
+        }
+        .Contains(needle) => {
+            match actual_opt {
+                .Some(val) => {
+                    let ok = val.contains(needle)
+                    let msg = if ok { "ok" } else { "expected '${val}' to contain '${needle}'" }
+                    AssertionResult {
+                        name: rule.name.clone(),
+                        passed: ok,
+                        actual: val,
+                        message: msg,
+                    }
+                }
+                .None => AssertionResult {
+                    name: rule.name.clone(),
+                    passed: false,
+                    actual: "<missing>",
+                    message: "expected value to contain '${needle}', got <missing>",
+                },
+            }
+        }
+        .LessThanMs(limit_ms) => {
+            let ok = summary.elapsed_ms < limit_ms
+            let msg = if ok { "ok" } else { "expected elapsed ${summary.elapsed_ms}ms < ${limit_ms}ms" }
+            AssertionResult {
+                name: rule.name.clone(),
+                passed: ok,
+                actual: "${summary.elapsed_ms}",
+                message: msg,
+            }
+        }
+    }
+}
+
+/// Evaluates all assertion rules against a `ResponseSummary`.
+pub fn evaluate_assertions(summary: ResponseSummary, rules: [AssertionRule]) -> Vec<AssertionResult> {
+    let results: Vec<AssertionResult> = []
+    for r in rules {
+        results.push(evaluate_assertion(summary, r))
+    }
+    results
+}
+
+priv fn upsert_var(mut vars: Vec<VariableEntry>, key: str, value: str, secret: bool) {
+    let i: u64 = 0u64
+    while i < vars.len() {
+        if vars[i].key == key {
+            vars[i] = VariableEntry { key: key.clone(), value: value.clone(), secret }
+            return
+        }
+        i += 1u64
+    }
+    vars.push(VariableEntry { key: key.clone(), value: value.clone(), secret })
+}
+
+/// Extracts variables from `summary` and upserts them into `vars`, returning extracted key names.
+pub fn apply_extractions(
+    summary: ResponseSummary,
+    rules: [ExtractionRule],
+    mut vars: Vec<VariableEntry>,
+) -> Vec<str> {
+    let extracted: Vec<str> = []
+    let body_cache: Option<str> = .None
+
+    for rule in rules {
+        let val_opt: Option<str> = match rule.source {
+            .StatusCode => .Some("${summary.status}"),
+            .Header(hdr) => find_header_ci(summary.headers.view_of(), hdr),
+            .BodyText => {
+                if body_cache is .None {
+                    body_cache = .Some(body_to_str(summary.body.view_of()))
+                }
+                match body_cache {
+                    .Some(s) => .Some(s.clone()),
+                    .None => .None,
+                }
+            }
+            .JsonPath(path) => {
+                if body_cache is .None {
+                    body_cache = .Some(body_to_str(summary.body.view_of()))
+                }
+                match body_cache {
+                    .Some(s) => extract_json_path(s.clone(), path),
+                    .None => .None,
+                }
+            }
+        }
+        match val_opt {
+            .Some(val) => {
+                upsert_var(mut vars, rule.var_name.clone(), val, rule.secret)
+                extracted.push(rule.var_name.clone())
+            }
+            .None => {}
+        }
+    }
+    extracted
+}
+
+/// Expands `{{var}}` placeholders across URL, params, headers, auth, and text/JSON body.
+pub fn resolve_request_vars(move spec: RequestSpec, vars: [VariableEntry]) -> RequestSpec {
+    let resolved_url = substitute_vars(spec.url, vars)
+    let resolved_params: Vec<KeyValue> = []
+    for p in spec.params {
+        resolved_params.push(KeyValue {
+            key: substitute_vars(p.key, vars),
+            value: substitute_vars(p.value, vars),
+            enabled: p.enabled,
+        })
+    }
+    let resolved_headers: Vec<KeyValue> = []
+    for h in spec.headers {
+        resolved_headers.push(KeyValue {
+            key: substitute_vars(h.key, vars),
+            value: substitute_vars(h.value, vars),
+            enabled: h.enabled,
+        })
+    }
+    let resolved_auth = match spec.auth {
+        AuthSpec.None => AuthSpec.None,
+        AuthSpec.Bearer(tok) => AuthSpec.Bearer(substitute_vars(tok, vars)),
+        AuthSpec.Basic { username, password } => AuthSpec.Basic {
+            username: substitute_vars(username, vars),
+            password: substitute_vars(password, vars),
+        },
+        AuthSpec.ApiKey { header, value } => AuthSpec.ApiKey {
+            header: substitute_vars(header, vars),
+            value: substitute_vars(value, vars),
+        },
+    }
+    let resolved_body = match spec.body {
+        BodySpec.None => BodySpec.None,
+        BodySpec.Json(raw) => BodySpec.Json(substitute_vars(raw, vars)),
+        BodySpec.Text { content_type, body } => BodySpec.Text {
+            content_type: substitute_vars(content_type, vars),
+            body: substitute_vars(body, vars),
+        },
+        BodySpec.Bytes { content_type, data } => BodySpec.Bytes {
+            content_type: substitute_vars(content_type, vars),
+            data,
+        },
+    }
+    RequestSpec {
+        id: spec.id,
+        name: spec.name,
+        method: spec.method,
+        url: resolved_url,
+        params: resolved_params,
+        headers: resolved_headers,
+        auth: resolved_auth,
+        body: resolved_body,
+        timeout: spec.timeout,
+    }
+}

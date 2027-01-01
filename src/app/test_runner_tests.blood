@@ -1,0 +1,125 @@
+namespace bloodyhttp
+
+test "collection runner chains extracted variables across steps and verifies assertions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(
+            "/auth/login",
+            200u16,
+            r#"{"token":"jwt_99","user":{"id":42,"role":"admin"}}"#,
+        )
+        http.ClientStubCtrl.on_get(
+            "/users/42",
+            200u16,
+            r#"{"id":42,"name":"Ada","role":"admin"}"#,
+        )
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let step1_req = bloodyhttp.core.RequestSpec {
+            id: "s1",
+            name: "Login",
+            method: .Post,
+            url: "{{api}}/auth/login",
+            params: [],
+            headers: [],
+            auth: .None,
+            body: .Json(r#"{"user":"ada"}"#),
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let step1 = bloodyhttp.core.TestStep {
+            request: step1_req,
+            assertions: [
+                bloodyhttp.core.AssertionRule.new("login 200", .StatusCode, .Equals("200")),
+                bloodyhttp.core.AssertionRule.new("token exists", .JsonPath("token"), .Exists),
+            ],
+            extractions: [
+                bloodyhttp.core.ExtractionRule.new("token", .JsonPath("token"), true),
+                bloodyhttp.core.ExtractionRule.new("user_id", .JsonPath("user.id"), false),
+            ],
+        }
+
+        let step2_req = bloodyhttp.core.RequestSpec {
+            id: "s2",
+            name: "Fetch User",
+            method: .Get,
+            url: "{{api}}/users/{{user_id}}",
+            params: [],
+            headers: [],
+            auth: .Bearer("{{token}}"),
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let step2 = bloodyhttp.core.TestStep {
+            request: step2_req,
+            assertions: [
+                bloodyhttp.core.AssertionRule.new("user 200", .StatusCode, .Equals("200")),
+                bloodyhttp.core.AssertionRule.new("role admin", .JsonPath("role"), .Equals("admin")),
+                bloodyhttp.core.AssertionRule.new("under 5s", .ResponseTimeMs, .LessThanMs(5000u64)),
+            ],
+            extractions: [],
+        }
+
+        let initial_vars: Vec<bloodyhttp.core.VariableEntry> = [
+            bloodyhttp.core.VariableEntry.new("api", "https://api.example.com", false),
+        ]
+        let steps: Vec<bloodyhttp.core.TestStep> = [step1, step2]
+        let report = run_collection_tests(
+            "Auth & Users",
+            steps.view_of(),
+            initial_vars.view_of(),
+            bloodyhttp.security.SecurityPolicy.strict(),
+            src.token(),
+            TestRunnerConfig.default(),
+        )
+
+        assert report.total_steps == 2u64
+        assert report.passed_steps == 2u64
+        assert report.failed_steps == 0u64
+        assert report.total_assertions == 5u64
+        assert report.passed_assertions == 5u64
+        assert report.step_outcomes[0].extracted_keys.len() == 2u64
+        assert report.step_outcomes[1].passed
+    }
+}
+
+test "collection runner stops on failure when configured" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/fail", 500u16, r#"{"error":"boom"}"#)
+        http.ClientStubCtrl.on_get("/next", 200u16, r#"{"ok":true}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let step1 = bloodyhttp.core.TestStep {
+            request: bloodyhttp.core.RequestSpec.get("s1", "https://api.example.com/fail"),
+            assertions: [
+                bloodyhttp.core.AssertionRule.new("expect 200", .StatusCode, .Equals("200")),
+            ],
+            extractions: [],
+        }
+        let step2 = bloodyhttp.core.TestStep {
+            request: bloodyhttp.core.RequestSpec.get("s2", "https://api.example.com/next"),
+            assertions: [
+                bloodyhttp.core.AssertionRule.new("expect 200", .StatusCode, .Equals("200")),
+            ],
+            extractions: [],
+        }
+
+        let steps: Vec<bloodyhttp.core.TestStep> = [step1, step2]
+        let report = run_collection_tests(
+            "Fail Fast",
+            steps.view_of(),
+            [],
+            bloodyhttp.security.SecurityPolicy.strict(),
+            src.token(),
+            TestRunnerConfig { stop_on_failure: true },
+        )
+
+        assert report.total_steps == 2u64
+        assert report.passed_steps == 0u64
+        assert report.failed_steps == 1u64
+        assert report.step_outcomes.len() == 1u64
+        assert !report.step_outcomes[0].passed
+    }
+}

@@ -29,4 +29,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P5-01** (`VERIFIED`): Implement Network Observatory timing breakdown models (`src/core/observatory.blood`), `execute_http_observed` phase collector (`src/transport/http_driver.blood`), and `StudioSession` observatory integration (`34/34` passing unit tests).
 
 ## Phase 6 — Test Lab & Automation
-- [ ] **P6-01** (`NOT STARTED`): Implement Test Lab assertion engine, variable extraction/chaining, and collection runner with unit tests.
+- [x] **P6-01** (`VERIFIED`): Implement Test Lab assertion engine (`src/core/test_lab.blood`), variable extraction/chaining, and collection runner (`src/app/test_runner.blood`) with `39/39` passing unit tests.
+
+## Phase 7 — Additional Protocols
+- [ ] **P7-01** (`NOT STARTED`): Implement GraphQL query/variables builder and Server-Sent Events (SSE) stream parser/state in `src/core/` with unit tests.

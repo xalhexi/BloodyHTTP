@@ -1,0 +1,145 @@
+namespace bloodyhttp
+
+pub struct TestRunnerConfig {
+    pub stop_on_failure: bool,
+}
+
+pub fn TestRunnerConfig.default() -> TestRunnerConfig {
+    TestRunnerConfig { stop_on_failure: false }
+}
+
+/// Executes a sequence of `TestStep`s with variable extraction/chaining and assertions.
+pub fn run_collection_tests(
+    collection_name: str,
+    steps: [bloodyhttp.core.TestStep],
+    initial_vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+    config: TestRunnerConfig,
+) -> bloodyhttp.core.CollectionRunReport needs { http.Client, std.tasks.Tasks } {
+    let vars: Vec<bloodyhttp.core.VariableEntry> = []
+    for v in initial_vars {
+        vars.push(bloodyhttp.core.VariableEntry {
+            key: v.key.clone(),
+            value: v.value.clone(),
+            secret: v.secret,
+        })
+    }
+
+    let step_outcomes: Vec<bloodyhttp.core.StepOutcome> = []
+    let passed_steps: u64 = 0u64
+    let failed_steps: u64 = 0u64
+    let total_assertions: u64 = 0u64
+    let passed_assertions: u64 = 0u64
+
+    for step in steps {
+        let req_id = step.request.id.clone()
+        let req_name = step.request.name.clone()
+        let resolved_spec = bloodyhttp.core.resolve_request_vars(
+            bloodyhttp.core.RequestSpec {
+                id: step.request.id.clone(),
+                name: step.request.name.clone(),
+                method: step.request.method.clone(),
+                url: step.request.url.clone(),
+                params: step.request.params.clone(),
+                headers: step.request.headers.clone(),
+                auth: step.request.auth.clone(),
+                body: step.request.body.clone(),
+                timeout: step.request.timeout,
+            },
+            vars.view_of(),
+        )
+
+        let outcome = run_headless_request_checked(
+            move resolved_spec,
+            vars.view_of(),
+            policy.clone(),
+            cancel.clone(),
+        )
+
+        match outcome {
+            .Completed { summary, .. } => {
+                let a_results = bloodyhttp.core.evaluate_assertions(summary, step.assertions.view_of())
+                let step_passed = true
+                for ar in a_results {
+                    total_assertions += 1u64
+                    if ar.passed {
+                        passed_assertions += 1u64
+                    } else {
+                        step_passed = false
+                    }
+                }
+                let extracted = bloodyhttp.core.apply_extractions(
+                    summary,
+                    step.extractions.view_of(),
+                    mut vars,
+                )
+                if step_passed {
+                    passed_steps += 1u64
+                } else {
+                    failed_steps += 1u64
+                }
+                step_outcomes.push(bloodyhttp.core.StepOutcome {
+                    request_id: req_id,
+                    request_name: req_name,
+                    executed: true,
+                    status: summary.status,
+                    elapsed_ms: summary.elapsed_ms,
+                    error: .None,
+                    assertion_results: a_results,
+                    extracted_keys: extracted,
+                    passed: step_passed,
+                })
+                if !step_passed && config.stop_on_failure {
+                    break
+                }
+            }
+            .Cancelled(_) => {
+                failed_steps += 1u64
+                step_outcomes.push(bloodyhttp.core.StepOutcome {
+                    request_id: req_id,
+                    request_name: req_name,
+                    executed: false,
+                    status: 0u16,
+                    elapsed_ms: 0u64,
+                    error: .Some("cancelled"),
+                    assertion_results: [],
+                    extracted_keys: [],
+                    passed: false,
+                })
+                break
+            }
+            .Failed(ev) => {
+                let err_msg = match ev {
+                    bloodyhttp.core.AppEvent.RequestFailed { error, .. } => error,
+                    _ => "request failed",
+                }
+                failed_steps += 1u64
+                step_outcomes.push(bloodyhttp.core.StepOutcome {
+                    request_id: req_id,
+                    request_name: req_name,
+                    executed: false,
+                    status: 0u16,
+                    elapsed_ms: 0u64,
+                    error: .Some(err_msg),
+                    assertion_results: [],
+                    extracted_keys: [],
+                    passed: false,
+                })
+                if config.stop_on_failure {
+                    break
+                }
+            }
+        }
+    }
+
+    bloodyhttp.core.CollectionRunReport {
+        collection_name: collection_name.clone(),
+        total_steps: steps.len(),
+        passed_steps,
+        failed_steps,
+        total_assertions,
+        passed_assertions,
+        step_outcomes,
+    }
+}

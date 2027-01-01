@@ -147,3 +147,18 @@
 - **Phase 5 Exit:** Network Observatory models and measurable phase collector verified; advancing to **Phase 6 (`P6-01` — Test Lab & Automation)**.
 - **Self-Rating (Cycle 11):**
   - Functional: 19/20 | Reliability: 15/15 | Security: 16/20 | Performance: 8/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **78/100**.
+
+
+## Cycle 12 — 2027-01-01 08:09 PHT (Phase 6 Test Lab & Automation Complete — P6-01)
+- **Implemented:**
+  - [test_lab.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/test_lab.blood): `AssertionTarget` (`StatusCode`, `ResponseTimeMs`, `Header`, `BodyText`, `JsonPath`), `AssertionOp` (`Equals`, `NotEquals`, `Contains`, `LessThanMs`, `Exists`), `AssertionRule`/`AssertionResult`, `ExtractionSource`/`ExtractionRule`, `TestStep`/`StepOutcome`/`CollectionRunReport`, `extract_json_path` (recursive `std.json.Cursor` dot-path traversal for objects and arrays), `evaluate_assertion`/`evaluate_assertions`, `apply_extractions`, and `resolve_request_vars` (`{{var}}` expansion across URL, params, headers, auth, and text/JSON body).
+  - [test_runner.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/test_runner.blood): `TestRunnerConfig` (`stop_on_failure`) and `run_collection_tests` executing chained `TestStep`s with `CancelToken` support, per-step variable extraction/chaining, and aggregated `CollectionRunReport`.
+  - [test_lab_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/test_lab_tests.blood) & [test_runner_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/test_runner_tests.blood): 5 new unit/integration tests covering JSON-path extraction, assertion evaluation, variable chaining across `POST /auth/login` -> `GET /users/{{user_id}}`, and `stop_on_failure` handling.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=39 executed=19 passed=39 failed=0 skipped=0 refused=0 cached=20`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Security & QA Audit:** `PASS` — clean `git diff --check`, pure `core/` vs `app/` module separation, no secrets or tracked binaries, `39/39` unit tests passing.
+- **Phase 6 Exit:** Test Lab assertion engine, variable extraction/chaining, and collection runner verified; advancing to **Phase 7 (`P7-01` — Additional Protocols)**.
+- **Self-Rating (Cycle 12):**
+  - Functional: 20/20 | Reliability: 15/15 | Security: 16/20 | Performance: 8/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **79/100**.

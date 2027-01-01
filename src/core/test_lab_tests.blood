@@ -1,0 +1,87 @@
+namespace bloodyhttp.core
+
+test "extract_json_path traverses nested objects, arrays, numbers, and booleans" {
+    let payload = r#"{"ok":true,"user":{"id":42,"name":"Ada"},"items":[{"sku":"A1"},{"sku":"B2"}]}"#
+    assert extract_json_path(payload, "ok") == .Some("true")
+    assert extract_json_path(payload, "user.id") == .Some("42")
+    assert extract_json_path(payload, "user.name") == .Some("Ada")
+    assert extract_json_path(payload, "items.1.sku") == .Some("B2")
+    assert extract_json_path(payload, "items.9.sku") is .None
+    assert extract_json_path(payload, "user.missing") is .None
+    assert extract_json_path("not-json", "user.id") is .None
+}
+
+test "evaluate_assertions checks status, response time, headers, and json paths" {
+    let summary = ResponseSummary {
+        status: 201u16,
+        headers: [KeyValue.new("Content-Type", "application/json"), KeyValue.new("X-Request-Id", "req-99")],
+        body: std.bytes.of_str(r#"{"order":{"id":7,"state":"created"}}"#),
+        elapsed_ms: 45u64,
+        bytes_received: 35u64,
+    }
+    let rules: Vec<AssertionRule> = [
+        AssertionRule.new("status is 201", .StatusCode, .Equals("201")),
+        AssertionRule.new("fast response", .ResponseTimeMs, .LessThanMs(200u64)),
+        AssertionRule.new("request id header", .Header("x-request-id"), .Exists),
+        AssertionRule.new("order state", .JsonPath("order.state"), .Equals("created")),
+        AssertionRule.new("body has order", .BodyText, .Contains("\"id\":7")),
+    ]
+    let results = evaluate_assertions(summary, rules.view_of())
+    assert results.len() == 5u64
+    for r in results {
+        assert r.passed
+    }
+
+    let fail_rule = AssertionRule.new("wrong status", .StatusCode, .Equals("200"))
+    let fail_res = evaluate_assertion(summary, fail_rule)
+    assert !fail_res.passed
+    assert fail_res.actual == "201"
+}
+
+test "apply_extractions and resolve_request_vars chain variables across requests" {
+    let summary = ResponseSummary {
+        status: 200u16,
+        headers: [KeyValue.new("X-Trace", "tr-77")],
+        body: std.bytes.of_str(r#"{"token":"tok_abc","user":{"id":105}}"#),
+        elapsed_ms: 12u64,
+        bytes_received: 38u64,
+    }
+    let vars: Vec<VariableEntry> = [
+        VariableEntry.new("base", "https://api.example.com", false),
+        VariableEntry.new("token", "old_tok", true),
+    ]
+    let extractions: Vec<ExtractionRule> = [
+        ExtractionRule.new("token", .JsonPath("token"), true),
+        ExtractionRule.new("user_id", .JsonPath("user.id"), false),
+        ExtractionRule.new("trace", .Header("X-Trace"), false),
+    ]
+    let extracted = apply_extractions(summary, extractions.view_of(), mut vars)
+    assert extracted.len() == 3u64
+    assert vars.len() == 4u64
+
+    let next_req = RequestSpec {
+        id: "step-2",
+        name: "Get User",
+        method: .Post,
+        url: "{{base}}/users/{{user_id}}",
+        params: [KeyValue.new("trace", "{{trace}}")],
+        headers: [KeyValue.new("X-Custom", "u-{{user_id}}")],
+        auth: .Bearer("{{token}}"),
+        body: .Json(r#"{"actor":"{{user_id}}"}"#),
+        timeout: TimeoutSpec.default(),
+    }
+    let resolved = resolve_request_vars(move next_req, vars.view_of())
+    assert resolved.url == "https://api.example.com/users/105"
+    assert resolved.params[0].value == "tr-77"
+    assert resolved.headers[0].value == "u-105"
+    let auth_ok = match resolved.auth {
+        .Bearer(t) => t == "tok_abc",
+        _ => false,
+    }
+    assert auth_ok
+    let body_ok = match resolved.body {
+        .Json(b) => b == r#"{"actor":"105"}"#,
+        _ => false,
+    }
+    assert body_ok
+}
