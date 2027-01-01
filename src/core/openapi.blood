@@ -1,75 +1,503 @@
 namespace bloodyhttp.core
 
+pub struct OpenApiImportReport {
+    pub imported_count: u64,
+    pub skipped: Vec<str>,
+    pub unsupported: Vec<str>,
+    pub warnings: Vec<str>,
+}
+
 pub struct OpenApiSpecSummary {
     pub title: str,
     pub version: str,
     pub base_url: str,
+    pub servers: Vec<str>,
+    pub path_variables: Vec<str>,
     pub requests: Vec<RequestSpec>,
+    pub report: OpenApiImportReport,
 }
 
-priv fn extract_openapi_params(
-    op_cur: std.json.Cursor,
-    mut params: Vec<KeyValue>,
-    mut headers: Vec<KeyValue>,
-) fails { std.json.Bad } {
-    if op_cur.opt_field("parameters")? is .Some(p_arr) {
-        let p_cur_arr = p_arr
-        while p_cur_arr.next_elem()? is .Some(p_cur) {
-            let p_name = p_cur.str_or("name", "")?
-            let p_in = p_cur.str_or("in", "query")?
-            if p_name == "" {
-                continue
+priv struct OpenApiParam {
+    pub name: str,
+    pub location: str,
+    pub example: str,
+}
+
+priv fn str_slice(s: str, start: u64, end: u64) -> str {
+    let raw = std.bytes.of_str(s)
+    let buf = std.bytes.Bytes.new()
+    let i = start
+    while i < end {
+        buf.push_byte(raw[i])
+        i += 1u64
+    }
+    (buf.to_str() ?? "").clone()
+}
+
+priv fn str_byte_at(s: str, idx: u64) -> u8 {
+    let raw = std.bytes.of_str(s)
+    raw[idx]
+}
+
+priv fn read_ptr_segment(ref_str: str, start: u64, ref_len: u64) -> (str, u64) {
+    let i = start
+    while i < ref_len && str_byte_at(ref_str, i) != 47u8 {
+        i += 1u64
+    }
+    (str_slice(ref_str, start, i), i + 1u64)
+}
+
+priv fn cursor_raw_json(cur: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let raw = cur.raw()?
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(raw)
+    try {
+        .Some(buf.to_str()?.clone())
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn walk_json_pointer_at(
+    cur: std.json.Cursor,
+    ref_str: str,
+    pos: u64,
+    ref_len: u64,
+) -> Option<str> fails { std.json.Bad } {
+    if pos > ref_len {
+        return cursor_raw_json(cur)?
+    }
+    let (seg, next_pos) = read_ptr_segment(ref_str, pos, ref_len)
+    if seg == "" {
+        return walk_json_pointer_at(cur, ref_str, next_pos, ref_len)?
+    }
+    match cur.opt_field(seg)? {
+        .Some(next_c) => walk_json_pointer_at(next_c, ref_str, next_pos, ref_len)?,
+        .None => .None,
+    }
+}
+
+priv fn walk_json_pointer(
+    root: std.json.Cursor,
+    ref_str: str,
+) -> Option<str> fails { std.json.Bad } {
+    let ref_len = std.bytes.of_str(ref_str).len()
+    walk_json_pointer_at(root, ref_str, 2u64, ref_len)?
+}
+
+priv fn resolve_local_ref_json(
+    root: std.json.Cursor,
+    cur: std.json.Cursor,
+    depth: u64,
+    mut report: OpenApiImportReport,
+    context: str,
+) -> Option<str> fails { std.json.Bad } {
+    if depth > 16u64 {
+        report.warnings.push("${context}: $$ref depth limit exceeded")
+        return .None
+    }
+    match cur.opt_field("$$ref")? {
+        .None => cursor_raw_json(cur)?,
+        .Some(ref_cur) => {
+            let ref_str = ref_cur.as_str()?.clone()
+            if !ref_str.starts_with("#/") {
+                report.unsupported.push("${context}: external or non-local $$ref '${ref_str}' is not fetched")
+                return .None
             }
-            if p_in == "query" {
-                params.push(KeyValue.new(p_name, ""))
-            } else if p_in == "header" {
-                headers.push(KeyValue.new(p_name, ""))
+            match walk_json_pointer(root, ref_str)? {
+                .Some(target_json) => {
+                    let target_cur = std.json.Cursor.new(std.bytes.of_str(target_json))
+                    resolve_local_ref_json(root, target_cur, depth + 1u64, mut report, context)?
+                }
+                .None => {
+                    report.skipped.push("${context}: unresolved local $$ref '${ref_str}'")
+                    .None
+                }
             }
         }
     }
 }
 
+priv fn collect_params_from_cursor(
+    root: std.json.Cursor,
+    container: std.json.Cursor,
+    mut out: Vec<OpenApiParam>,
+    mut report: OpenApiImportReport,
+    context: str,
+) fails { std.json.Bad } {
+    if container.opt_field("parameters")? is .Some(p_arr) {
+        let arr = p_arr
+        while arr.next_elem()? is .Some(raw_p) {
+            match resolve_local_ref_json(root, raw_p, 0u64, mut report, context)? {
+                .None => {}
+                .Some(p_json) => {
+                    let p_cur = std.json.Cursor.new(std.bytes.of_str(p_json))
+                    let p_name = p_cur.str_or("name", "")?
+                    let p_in = p_cur.str_or("in", "query")?
+                    let p_ex = p_cur.str_or("example", "")?
+                    if p_name == "" {
+                        report.skipped.push("${context}: unnamed parameter skipped")
+                        continue
+                    }
+                    let replaced = false
+                    let i: u64 = 0u64
+                    while i < out.len() {
+                        if out[i].name == p_name && out[i].location == p_in {
+                            out[i] = OpenApiParam { name: p_name.clone(), location: p_in.clone(), example: p_ex.clone() }
+                            replaced = true
+                            break
+                        }
+                        i += 1u64
+                    }
+                    if !replaced {
+                        out.push(OpenApiParam { name: p_name, location: p_in, example: p_ex })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn substitute_path_braces(path_str: str, path_params: [OpenApiParam], mut path_vars: Vec<str>) -> str {
+    let raw = std.bytes.of_str(path_str)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 123u8 { // '{'
+            let j = i + 1u64
+            let name_buf = std.bytes.Bytes.new()
+            while j < raw.len() && raw[j] != 125u8 {
+                name_buf.push_byte(raw[j])
+                j += 1u64
+            }
+            if j < raw.len() && raw[j] == 125u8 {
+                let pname = (name_buf.to_str() ?? "").clone()
+                let seen = false
+                for pv in path_vars {
+                    if pv == pname {
+                        seen = true
+                        break
+                    }
+                }
+                if !seen && pname != "" {
+                    path_vars.push(pname.clone())
+                }
+                let ex_val = ""
+                for pp in path_params {
+                    if pp.name == pname && pp.example != "" {
+                        ex_val = pp.example.clone()
+                        break
+                    }
+                }
+                if ex_val != "" {
+                    out.push_bytes(std.bytes.of_str(ex_val).view_of())
+                } else {
+                    out.push_byte(123u8)
+                    out.push_byte(123u8)
+                    out.push_bytes(std.bytes.of_str(pname).view_of())
+                    out.push_byte(125u8)
+                    out.push_byte(125u8)
+                }
+                i = j + 1u64
+                continue
+            }
+        }
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    (out.to_str() ?? path_str).clone()
+}
+
+priv fn json_escape_str(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch == 34u8 {
+            out.push_byte(92u8)
+            out.push_byte(34u8)
+        } else if ch == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else {
+            out.push_byte(ch)
+        }
+        i += 1u64
+    }
+    (out.to_str() ?? s).clone()
+}
+
+priv fn render_schema_json(
+    root: std.json.Cursor,
+    raw_schema: std.json.Cursor,
+    depth: u64,
+    mut report: OpenApiImportReport,
+    context: str,
+) -> str fails { std.json.Bad } {
+    if depth > 8u64 {
+        return "{}"
+    }
+    let schema_json = match resolve_local_ref_json(root, raw_schema, 0u64, mut report, context)? {
+        .Some(s) => s,
+        .None => return "{}",
+    }
+    let schema = std.json.Cursor.new(std.bytes.of_str(schema_json))
+    if schema.opt_field("example")? is .Some(ex) {
+        let ex_str: Option<str> = try {
+            let s = json_escape_str(ex.as_str()?)
+            .Some("\"${s}\"")
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if ex_str is .Some(v) {
+            return v
+        }
+        let ex_num: Option<str> = try {
+            let n = ex.as_i64()?
+            .Some("${n}")
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if ex_num is .Some(v) {
+            return v
+        }
+        let ex_bool: Option<str> = try {
+            let b = ex.as_bool()?
+            .Some(if b { "true" } else { "false" })
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if ex_bool is .Some(v) {
+            return v
+        }
+    }
+    let typ = schema.str_or("type", "")?
+    if typ == "string" {
+        if schema.opt_field("enum")? is .Some(en) {
+            let e_cur = en
+            if e_cur.next_elem()? is .Some(first_e) {
+                let first_str: Option<str> = try {
+                    let s = json_escape_str(first_e.as_str()?)
+                    .Some("\"${s}\"")
+                } catch {
+                    std.json.Bad { .. } => .None
+                }
+                if first_str is .Some(v) {
+                    return v
+                }
+            }
+        }
+        return "\"\""
+    } else if typ == "integer" || typ == "number" {
+        return "0"
+    } else if typ == "boolean" {
+        return "false"
+    } else if typ == "array" {
+        if schema.opt_field("items")? is .Some(items_cur) {
+            let item_json = render_schema_json(root, items_cur, depth + 1u64, mut report, context)?
+            return "[${item_json}]"
+        }
+        return "[]"
+    } else if typ == "object" || schema.opt_field("properties")?.is_some() {
+        if schema.opt_field("properties")? is .Some(props_cur) {
+            let p_cur = props_cur
+            let buf = std.bytes.Bytes.new()
+            buf.push_byte(123u8) // '{'
+            let first = true
+            while p_cur.next_field()? is .Some(f) {
+                let k = json_escape_str(f.key_str()?)
+                let v = render_schema_json(root, f.value, depth + 1u64, mut report, context)?
+                if !first {
+                    buf.push_byte(44u8) // ','
+                }
+                first = false
+                buf.push_byte(34u8)
+                buf.push_bytes(std.bytes.of_str(k).view_of())
+                buf.push_byte(34u8)
+                buf.push_byte(58u8)
+                buf.push_bytes(std.bytes.of_str(v).view_of())
+            }
+            buf.push_byte(125u8) // '}'
+            return (buf.to_str() ?? "{}").clone()
+        }
+        return "{}"
+    }
+    "{}"
+}
+
 priv fn extract_openapi_body(
+    root: std.json.Cursor,
     op_cur: std.json.Cursor,
     mut headers: Vec<KeyValue>,
+    mut report: OpenApiImportReport,
+    context: str,
 ) -> BodySpec fails { std.json.Bad } {
-    if op_cur.opt_field("requestBody")? is .Some(rb) {
+    if op_cur.opt_field("requestBody")? is .Some(raw_rb) {
+        let rb_json = match resolve_local_ref_json(root, raw_rb, 0u64, mut report, context)? {
+            .Some(r) => r,
+            .None => return .None,
+        }
+        let rb = std.json.Cursor.new(std.bytes.of_str(rb_json))
         if rb.opt_field("content")? is .Some(content) {
-            if content.opt_field("application/json")? is .Some(_) {
+            if content.opt_field("application/json")? is .Some(mt) {
                 headers.push(KeyValue.new("Content-Type", "application/json"))
+                if mt.opt_field("schema")? is .Some(schema_cur) {
+                    let tpl = render_schema_json(root, schema_cur, 0u64, mut report, context)?
+                    return .Json(tpl)
+                }
                 return .Json("{}")
+            } else if content.opt_field("text/plain")? is .Some(_) {
+                headers.push(KeyValue.new("Content-Type", "text/plain"))
+                return .Text { content_type: "text/plain", body: "" }
+            } else {
+                let c_cur = content
+                while c_cur.next_field()? is .Some(f) {
+                    let media = f.key_str()?
+                    report.unsupported.push("${context}: requestBody media type '${media}' is not supported")
+                }
             }
         }
     }
     .None
 }
 
+priv fn map_security_scheme(
+    root: std.json.Cursor,
+    scheme_name: str,
+    mut report: OpenApiImportReport,
+    context: str,
+) -> Option<AuthSpec> fails { std.json.Bad } {
+    if root.opt_field("components")? is .Some(comps) {
+        if comps.opt_field("securitySchemes")? is .Some(schemes) {
+            if schemes.opt_field(scheme_name)? is .Some(raw_s) {
+                let s_json = match resolve_local_ref_json(root, raw_s, 0u64, mut report, context)? {
+                    .Some(resolved) => resolved,
+                    .None => return .None,
+                }
+                let s = std.json.Cursor.new(std.bytes.of_str(s_json))
+                let stype = s.str_or("type", "")?
+                if stype == "http" {
+                    let scheme = s.str_or("scheme", "")?
+                    if scheme == "bearer" || scheme == "Bearer" {
+                        return .Some(.Bearer("{{bearer_token}}"))
+                    } else if scheme == "basic" || scheme == "Basic" {
+                        return .Some(.Basic { username: "{{username}}", password: "{{password}}" })
+                    } else {
+                        report.unsupported.push("${context}: http auth scheme '${scheme}' is unsupported")
+                        return .None
+                    }
+                } else if stype == "apiKey" {
+                    let loc = s.str_or("in", "header")?
+                    let hdr = s.str_or("name", "X-API-Key")?
+                    if loc == "header" {
+                        return .Some(.ApiKey { header: hdr, value: "{{api_key}}" })
+                    } else {
+                        report.unsupported.push("${context}: apiKey in '${loc}' is unsupported")
+                        return .None
+                    }
+                } else {
+                    report.unsupported.push("${context}: securityScheme '${scheme_name}' of type '${stype}' is unsupported")
+                    return .None
+                }
+            }
+        }
+    }
+    report.skipped.push("${context}: securityScheme '${scheme_name}' not found in components.securitySchemes")
+    .None
+}
+
+priv fn resolve_operation_auth(
+    root: std.json.Cursor,
+    op_cur: std.json.Cursor,
+    mut report: OpenApiImportReport,
+    context: str,
+) -> AuthSpec fails { std.json.Bad } {
+    let sec_arr_opt = if op_cur.opt_field("security")? is .Some(op_sec) {
+        Option.Some(op_sec)
+    } else {
+        root.opt_field("security")?
+    }
+    match sec_arr_opt {
+        .None => .None,
+        .Some(arr) => {
+            let s_cur = arr
+            if s_cur.next_elem()? is .Some(first_req) {
+                let r_cur = first_req
+                if r_cur.next_field()? is .Some(f) {
+                    let scheme_name = f.key_str()?
+                    return map_security_scheme(root, scheme_name, mut report, context)? ?? .None
+                }
+            }
+            .None
+        }
+    }
+}
+
 priv fn parse_openapi_operation(
+    root: std.json.Cursor,
     path_item: std.json.Cursor,
+    path_params: [OpenApiParam],
     method_key: str,
     method: HttpMethod,
     path_str: str,
     base_url: str,
     idx: u64,
+    mut path_vars: Vec<str>,
+    mut report: OpenApiImportReport,
 ) -> Option<RequestSpec> fails { std.json.Bad } {
     match path_item.opt_field(method_key)? {
         .None => .None,
         .Some(op_cur) => {
+            let method_upper = method.to_str()
+            let context = "${method_upper} ${path_str}"
             let summary = op_cur.str_or("summary", "")?
             let op_id = op_cur.str_or("operationId", "")?
-            let method_upper = method.to_str()
             let req_name = if summary != "" {
                 summary
             } else if op_id != "" {
                 op_id
             } else {
-                "${method_upper} ${path_str}"
+                context.clone()
             }
+
+            let merged_params: Vec<OpenApiParam> = [
+                OpenApiParam {
+                    name: p.name.clone(),
+                    location: p.location.clone(),
+                    example: p.example.clone(),
+                }
+                for p in path_params
+            ]
+            collect_params_from_cursor(root, op_cur, mut merged_params, mut report, context)?
+
             let params: Vec<KeyValue> = []
             let headers: Vec<KeyValue> = []
-            extract_openapi_params(op_cur, mut params, mut headers)?
-            let body = extract_openapi_body(op_cur, mut headers)?
-            let url = "${base_url}${path_str}"
+            let path_only: Vec<OpenApiParam> = []
+            for p in merged_params {
+                if p.location == "query" {
+                    params.push(KeyValue.new(p.name.clone(), p.example.clone()))
+                } else if p.location == "header" {
+                    headers.push(KeyValue.new(p.name.clone(), p.example.clone()))
+                } else if p.location == "path" {
+                    path_only.push(OpenApiParam {
+                        name: p.name.clone(),
+                        location: p.location.clone(),
+                        example: p.example.clone(),
+                    })
+                } else {
+                    report.unsupported.push("${context}: parameter '${p.name}' in '${p.location}' is unsupported")
+                }
+            }
+
+            if op_cur.opt_field("callbacks")?.is_some() {
+                report.unsupported.push("${context}: callbacks are not supported")
+            }
+
+            let body = extract_openapi_body(root, op_cur, mut headers, mut report, context)?
+            let auth = resolve_operation_auth(root, op_cur, mut report, context)?
+            let rendered_path = substitute_path_braces(path_str, path_only.view_of(), mut path_vars)
+            let url = "${base_url}${rendered_path}"
             .Some(RequestSpec {
                 id: "oa-${idx}",
                 name: req_name,
@@ -77,7 +505,7 @@ priv fn parse_openapi_operation(
                 url,
                 params,
                 headers,
-                auth: .None,
+                auth,
                 body,
                 timeout: TimeoutSpec.default(),
             })
@@ -85,8 +513,8 @@ priv fn parse_openapi_operation(
     }
 }
 
-/// Imports an OpenAPI 3.x JSON specification into an `OpenApiSpecSummary` with `RequestSpec` items.
-pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError } {
+/// Imports an OpenAPI 3.x JSON specification selecting `server_index` from `servers`.
+pub fn import_openapi_json_with_server(raw: str, server_index: u64) -> OpenApiSpecSummary fails { ImportError } {
     let trimmed = raw.trim().clone()
     if trimmed.len() == 0u64 {
         fail ImportError.EmptyInput
@@ -94,8 +522,15 @@ pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError }
     let root = std.json.Cursor.new(std.bytes.of_str(trimmed))
     let title = "OpenAPI Collection"
     let version = "1.0.0"
-    let base_url = ""
+    let servers: Vec<str> = []
+    let path_variables: Vec<str> = []
     let requests: Vec<RequestSpec> = []
+    let report = OpenApiImportReport {
+        imported_count: 0u64,
+        skipped: [],
+        unsupported: [],
+        warnings: [],
+    }
     let next_idx: u64 = 1u64
 
     try {
@@ -103,17 +538,37 @@ pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError }
             title = info.str_or("title", "OpenAPI Collection")?
             version = info.str_or("version", "1.0.0")?
         }
-        if root.opt_field("servers")? is .Some(servers) {
-            let srv_cur = servers
-            if srv_cur.next_elem()? is .Some(first_srv) {
-                base_url = first_srv.str_or("url", "")?
+        if root.opt_field("servers")? is .Some(srv_arr) {
+            let srv_cur = srv_arr
+            while srv_cur.next_elem()? is .Some(srv_obj) {
+                let u = srv_obj.str_or("url", "")?
+                if u != "" {
+                    servers.push(u)
+                }
             }
+        }
+        if root.opt_field("webhooks")?.is_some() {
+            report.unsupported.push("top-level webhooks are not supported")
+        }
+        let base_url = if servers.len() == 0u64 {
+            ""
+        } else if server_index < servers.len() {
+            servers[server_index].clone()
+        } else {
+            report.warnings.push("server_index ${server_index} out of range; fell back to servers[0]")
+            servers[0].clone()
         }
         if root.opt_field("paths")? is .Some(paths_cur) {
             let p_cur = paths_cur
             while p_cur.next_field()? is .Some(field) {
                 let path_str = field.key_str()?
-                let item = field.value
+                let item_json = match resolve_local_ref_json(root, field.value, 0u64, mut report, path_str)? {
+                    .Some(resolved) => resolved,
+                    .None => continue,
+                }
+                let item = std.json.Cursor.new(std.bytes.of_str(item_json))
+                let path_params: Vec<OpenApiParam> = []
+                collect_params_from_cursor(root, item, mut path_params, mut report, path_str)?
                 let methods: Vec<(str, HttpMethod)> = [
                     ("get", .Get),
                     ("post", .Post),
@@ -124,7 +579,18 @@ pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError }
                     ("options", .Options),
                 ]
                 for (m_key, m_enum) in methods {
-                    match parse_openapi_operation(item, m_key, m_enum, path_str, base_url, next_idx)? {
+                    match parse_openapi_operation(
+                        root,
+                        item,
+                        path_params.view_of(),
+                        m_key,
+                        m_enum,
+                        path_str,
+                        base_url,
+                        next_idx,
+                        mut path_variables,
+                        mut report,
+                    )? {
                         .Some(req) => {
                             requests.push(req)
                             next_idx += 1u64
@@ -134,14 +600,22 @@ pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError }
                 }
             }
         }
+        report.imported_count = requests.len()
+        return OpenApiSpecSummary {
+            title,
+            version,
+            base_url,
+            servers,
+            path_variables,
+            requests,
+            report,
+        }
     } catch {
         std.json.Bad { expected, .. } => fail ImportError.InvalidJson(expected),
     }
+}
 
-    OpenApiSpecSummary {
-        title,
-        version,
-        base_url,
-        requests,
-    }
+/// Imports an OpenAPI 3.x JSON specification using `servers[0]`.
+pub fn import_openapi_json(raw: str) -> OpenApiSpecSummary fails { ImportError } {
+    import_openapi_json_with_server(raw, 0u64)?
 }

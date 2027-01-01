@@ -1,0 +1,127 @@
+namespace bloodyhttp.core
+
+test "openapi resolves local refs, merges path/op params, and maps securitySchemes" {
+    let spec = r##"{
+        "openapi": "3.0.3",
+        "info": { "title": "Orders API", "version": "2.1.0" },
+        "servers": [
+            { "url": "https://api.orders.example.com/v2" },
+            { "url": "https://staging.orders.example.com/v2" }
+        ],
+        "security": [{ "BearerAuth": [] }],
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": { "type": "http", "scheme": "bearer" },
+                "ApiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-Order-Key" }
+            },
+            "parameters": {
+                "TenantHeader": { "name": "X-Tenant", "in": "header", "example": "acme" }
+            },
+            "schemas": {
+                "CreateOrder": {
+                    "type": "object",
+                    "properties": {
+                        "sku": { "type": "string", "example": "SKU-42" },
+                        "qty": { "type": "integer" }
+                    }
+                }
+            }
+        },
+        "paths": {
+            "/orders/{orderId}": {
+                "parameters": [
+                    { "name": "orderId", "in": "path" },
+                    { "name": "expand", "in": "query", "example": "basic" },
+                    { "$ref": "#/components/parameters/TenantHeader" }
+                ],
+                "get": {
+                    "summary": "Get Order",
+                    "parameters": [
+                        { "name": "expand", "in": "query", "example": "full" }
+                    ]
+                },
+                "post": {
+                    "summary": "Update Order",
+                    "security": [{ "ApiKeyAuth": [] }],
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/CreateOrder" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }"##
+
+    let summary = import_openapi_json_with_server(spec, 1u64)?
+    assert summary.title == "Orders API"
+    assert summary.servers.len() == 2u64
+    assert summary.base_url == "https://staging.orders.example.com/v2"
+    assert summary.path_variables.len() == 1u64
+    assert summary.path_variables[0] == "orderId"
+    assert summary.requests.len() == 2u64
+    assert summary.report.imported_count == 2u64
+
+    let get_req = summary.requests[0]
+    assert get_req.url == "https://staging.orders.example.com/v2/orders/{{orderId}}"
+    assert get_req.params.len() == 1u64
+    assert get_req.params[0].key == "expand"
+    assert get_req.params[0].value == "full"
+    assert get_req.headers.len() == 1u64
+    assert get_req.headers[0].key == "X-Tenant"
+    assert get_req.headers[0].value == "acme"
+    match get_req.auth {
+        AuthSpec.Bearer(t) => assert t == "{{bearer_token}}",
+        _ => assert false,
+    }
+
+    let post_req = summary.requests[1]
+    match post_req.auth {
+        AuthSpec.ApiKey { header, .. } => assert header == "X-Order-Key",
+        _ => assert false,
+    }
+    match post_req.body {
+        BodySpec.Json(j) => {
+            assert j.contains("\"sku\":\"SKU-42\"")
+            assert j.contains("\"qty\":0")
+        }
+        _ => assert false,
+    }
+}
+
+test "openapi rejects external refs and reports unsupported features explicitly" {
+    let spec = r##"{
+        "openapi": "3.0.3",
+        "info": { "title": "Edge API", "version": "1.0.0" },
+        "servers": [{ "url": "https://edge.example.com" }],
+        "webhooks": { "orderPaid": {} },
+        "components": {
+            "securitySchemes": {
+                "OAuth": { "type": "oauth2" }
+            }
+        },
+        "paths": {
+            "/upload": {
+                "post": {
+                    "summary": "Upload",
+                    "security": [{ "OAuth": [] }],
+                    "parameters": [
+                        { "name": "sid", "in": "cookie" },
+                        { "$ref": "https://evil.example.com/param.json" }
+                    ],
+                    "requestBody": {
+                        "content": {
+                            "multipart/form-data": {}
+                        }
+                    }
+                }
+            }
+        }
+    }"##
+
+    let summary = import_openapi_json(spec)?
+    assert summary.report.imported_count == 1u64
+    assert summary.report.unsupported.len() >= 4u64
+}
