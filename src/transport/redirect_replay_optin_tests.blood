@@ -1,0 +1,22 @@
+namespace bloodyhttp.transport
+
+test "opt-in replays the body across origins but still drops secrets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        assert !bloodyhttp.security.SecurityPolicy.strict().allow_cross_origin_body_replay
+        assert !bloodyhttp.security.SecurityPolicy.local_dev().allow_cross_origin_body_replay
+
+        let opted_in = bloodyhttp.security.SecurityPolicy.strict()
+        opted_in.allow_cross_origin_body_replay = true
+        for status in [301u16, 302u16, 307u16, 308u16] {
+            assert !blocked_by_policy(status, "https://cdn.other.com/next", write_spec(.Put, .Json(BODY)), opted_in)?
+            let recorded = http.ClientStubCtrl.requests()
+            assert recorded.len() == 2u64
+            assert recorded[1].method == http.Method.Put
+            assert recorded[1].body is .Json { .. }
+            assert !recorded[1].headers.contains("X-Client-Secret")
+            assert !recorded[1].headers.contains("Authorization")
+        }
+        // The opt-in does not unblock private targets.
+        assert blocked_by_policy(307u16, "https://127.0.0.1/next", write_spec(.Put, .Json(BODY)), opted_in)?
+    }
+}

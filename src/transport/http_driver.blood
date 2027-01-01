@@ -271,10 +271,20 @@ priv fn strip_content_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloody
     out
 }
 
-priv fn strip_sensitive_request_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
+/// A redirect that keeps a body or a write method would repeat the request's effect, or disclose
+/// its content, at whatever origin the server names.
+priv fn replays_write(method: bloodyhttp.core.HttpMethod, body: bloodyhttp.core.BodySpec) -> bool {
+    if body is .None {
+        !(method is .Get || method is .Head || method is .Options)
+    } else {
+        true
+    }
+}
+
+priv fn keep_cross_origin_safe_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
     let out: Vec<bloodyhttp.core.KeyValue> = []
     for h in headers {
-        if !bloodyhttp.security.is_sensitive_header(h.key) {
+        if bloodyhttp.security.is_cross_origin_safe_header(h.key) {
             out.push(bloodyhttp.core.KeyValue {
                 key: h.key.clone(),
                 value: h.value.clone(),
@@ -364,8 +374,16 @@ pub fn execute_http_observed(
                         policy,
                     )
                     let rewrite_to_get = redirects_to_get(status, cur_spec.method.clone())
+                    if !rewrite_to_get
+                        && !policy.allow_cross_origin_body_replay
+                        && !bloodyhttp.security.is_same_origin(from_url, next_url)
+                        && replays_write(cur_spec.method.clone(), cur_spec.body.clone()) {
+                        fail .SecurityBlocked(
+                            "cross-origin ${status} redirect to ${bloodyhttp.security.extract_authority(next_url)} would replay the request body or write method",
+                        )
+                    }
                     let kept_headers = if strip_creds {
-                        strip_sensitive_request_headers(cur_spec.headers.view_of())
+                        keep_cross_origin_safe_headers(cur_spec.headers.view_of())
                     } else {
                         cur_spec.headers.clone()
                     }

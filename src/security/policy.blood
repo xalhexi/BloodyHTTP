@@ -4,6 +4,8 @@ namespace bloodyhttp.security
 pub struct SecurityPolicy {
     pub allow_https_downgrade: bool,
     pub strip_sensitive_cross_origin: bool,
+    /// Opt-in: let a redirect replay a request body or a write method to another origin.
+    pub allow_cross_origin_body_replay: bool,
     pub allow_private_ips: bool,
     pub max_response_bytes: u64,
 }
@@ -12,6 +14,7 @@ pub fn SecurityPolicy.strict() -> SecurityPolicy {
     SecurityPolicy {
         allow_https_downgrade: false,
         strip_sensitive_cross_origin: true,
+        allow_cross_origin_body_replay: false,
         allow_private_ips: false,
         max_response_bytes: 16_777_216u64,
     }
@@ -21,6 +24,7 @@ pub fn SecurityPolicy.local_dev() -> SecurityPolicy {
     SecurityPolicy {
         allow_https_downgrade: false,
         strip_sensitive_cross_origin: true,
+        allow_cross_origin_body_replay: false,
         allow_private_ips: true,
         max_response_bytes: 16_777_216u64,
     }
@@ -385,14 +389,30 @@ pub fn validate_ws_url(url: str, policy: SecurityPolicy) -> Option<str> {
     .None
 }
 
+/// True when both URLs have the same scheme and authority (`host[:port]`). Callers pass canonical
+/// URLs, in which a default port is never spelled out.
+pub fn is_same_origin(from_url: str, to_url: str) -> bool {
+    extract_scheme(from_url) == extract_scheme(to_url)
+        && extract_authority(from_url) == extract_authority(to_url)
+}
+
+/// True for the only caller-supplied headers that may follow a redirect to another origin. Any
+/// other name may carry an application secret, so this is an allowlist rather than a blocklist.
+pub fn is_cross_origin_safe_header(name: str) -> bool {
+    let trimmed = name.trim()
+    ascii_lower_eq(trimmed, "accept")
+        || ascii_lower_eq(trimmed, "accept-encoding")
+        || ascii_lower_eq(trimmed, "accept-language")
+        || ascii_lower_eq(trimmed, "user-agent")
+        || ascii_lower_eq(trimmed, "content-type")
+        || ascii_lower_eq(trimmed, "content-encoding")
+        || ascii_lower_eq(trimmed, "content-language")
+}
+
 /// Returns true when sensitive credentials must be stripped on redirect between two URLs.
 pub fn should_strip_credentials_on_redirect(from_url: str, to_url: str, policy: SecurityPolicy) -> bool {
     if !policy.strip_sensitive_cross_origin {
         return false
     }
-    let from_scheme = extract_scheme(from_url)
-    let to_scheme = extract_scheme(to_url)
-    let from_auth = extract_authority(from_url)
-    let to_auth = extract_authority(to_url)
-    from_scheme != to_scheme || from_auth != to_auth
+    !is_same_origin(from_url, to_url)
 }

@@ -10,11 +10,14 @@
    - Non-HTTP(S) schemes (`file://`, etc.) and control characters (`\r`, `\n`, NUL) are rejected.
 2. **Redirect Enforcement (`src/transport/http_driver.blood`):**
    - Maximum `5` redirect hops (`MAX_REDIRECTS`).
-   - The request body follows the method: 307/308, and 301/302 on non-POST methods, resend it to the new target, including cross-origin targets.
+   - Method: 303 turns every method except `HEAD` into `GET`; 301/302 turn only `POST` into `GET`; 307/308 keep the method. A rewrite to `GET` drops the body and content headers.
+   - Cross-origin replay is blocked (`allow_cross_origin_body_replay: false` in both `Strict` and `Local Dev`): if a redirect to another origin would keep a request body, or a method other than `GET`, `HEAD`, or `OPTIONS`, the request fails with `SecurityBlocked` before anything is sent there. An origin is scheme, host, and port, so `http` to `https` on the same host also counts.
+   - Opting in (`allow_cross_origin_body_replay = true`, in code only; no CLI flag or UI toggle) resends the method and body. Credential and unlisted headers are still dropped.
+   - Same-origin redirects keep the method, body, headers, and auth (subject to the method rules above).
    - `total_ms` bounds the whole redirect chain.
    - Every redirect `Location` is re-validated against `SecurityPolicy` (blocks SSRF redirects to private/loopback targets).
    - HTTPS -> HTTP downgrade redirects are blocked (`allow_https_downgrade: false`).
-   - Cross-origin redirects strip `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, and `X-Auth-Token` (`strip_sensitive_cross_origin: true`).
+   - Cross-origin redirects drop configured auth and forward only these caller headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`, `Content-Type`, `Content-Encoding`, `Content-Language` (`strip_sensitive_cross_origin: true`). All other headers, including custom ones, are removed and stay removed for later hops. Secrets placed by the caller in an allowlisted header or in a URL are not detected.
 3. **Size Limits & Resource Cleanup:**
    - Request and response bodies are bounded to `16 MiB` (`16,777,216` bytes).
    - `http.BodyHandle.close_quiet` and `WsLiveConn.close` release sockets on completion, error, and cancellation.

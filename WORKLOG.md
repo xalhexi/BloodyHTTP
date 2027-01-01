@@ -257,3 +257,8 @@
 - Checked against RFC 9110 sections 10.2.2 and 15.4.
 - `./scripts/bloodw check` -> `ok: check`; uncached suite `77/77`. Against the previous driver 4 of the 5 new tests fail; the 307/308 guard test passes on both.
 - A temporary live test with the real reactor client and a slow local server passed with the change and failed without it (1604 ms spent on a 600 ms budget).
+
+## 2027-01-01 — Block cross-origin body replay
+- Added `SecurityPolicy.allow_cross_origin_body_replay` (default `false`) and a cross-origin header allowlist.
+- `./scripts/bloodw check` -> `ok: check`; uncached suite `82/82`. With the previous driver, 4 of the 5 new tests fail; the same-origin guard test passes on both.
+- Release CLI against two local origins: cross-origin 307 `POST`/`PUT`/`DELETE` blocked and the second origin received nothing.
