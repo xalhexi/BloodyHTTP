@@ -160,43 +160,32 @@ priv fn find_location_header(headers: [bloodyhttp.core.KeyValue]) -> Option<str>
     .None
 }
 
-priv fn url_origin_prefix(url: str) -> str {
-    let raw = std.bytes.of_str(url)
-    let i: u64 = 0u64
-    let auth_start: u64 = 0u64
-    while i + 2u64 < raw.len() {
-        if raw[i] == 58u8 && raw[i + 1u64] == 47u8 && raw[i + 2u64] == 47u8 {
-            auth_start = i + 3u64
-            break
-        }
-        i += 1u64
+/// Resolves a redirect `Location` against the URL that sent it (RFC 9110 section 10.2.2,
+/// RFC 3986 section 5). Delegates to `http.resolve_location`, so the URL that `SecurityPolicy`
+/// checks is parsed the same way as the URL the client connects to. The result has no fragment
+/// (never sent on the wire) and no default port.
+priv fn resolve_redirect_target(current_url: str, location: str) -> str fails { TransportError } {
+    let base = try {
+        http.parse_url(current_url)?
+    } catch {
+        _ => fail .SecurityBlocked("redirect blocked: current URL cannot be parsed"),
     }
-    let j = auth_start
-    while j < raw.len() {
-        let ch = raw[j]
-        if ch == 47u8 || ch == 63u8 || ch == 35u8 {
-            return url[0..j].clone()
-        }
-        j += 1u64
+    let next = try {
+        http.resolve_location(base, location.trim())?
+    } catch {
+        _ => fail .SecurityBlocked("redirect blocked: invalid Location header"),
     }
-    url.clone()
+    http.url_text(next)
 }
 
-priv fn resolve_redirect_target(current_url: str, location: str) -> str {
-    let loc = location.trim()
-    if loc.starts_with("http://") || loc.starts_with("https://") || loc.starts_with("HTTP://") || loc.starts_with("HTTPS://") {
-        return loc.clone()
+/// Spells `url` the way `resolve_redirect_target` spells its result, so that origin comparison
+/// does not treat an explicit default port (`:443`, `:80`) as a different origin.
+priv fn canonical_url(url: str) -> str {
+    try {
+        http.url_text(http.parse_url(url)?)
+    } catch {
+        _ => url.clone(),
     }
-    if loc.starts_with("//") {
-        let scheme = bloodyhttp.security.extract_scheme(current_url)
-        let prefix = if scheme == "" { "https" } else { scheme }
-        return "${prefix}:${loc}"
-    }
-    let origin = url_origin_prefix(current_url)
-    if loc.starts_with("/") {
-        return "${origin}${loc}"
-    }
-    "${origin}/${loc}"
 }
 
 priv fn strip_sensitive_request_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
@@ -264,17 +253,18 @@ pub fn execute_http_observed(
                     if redirect_count >= MAX_REDIRECTS {
                         fail .SecurityBlocked("exceeded max redirects (${MAX_REDIRECTS})")
                     }
-                    let next_url = resolve_redirect_target(current_full_url, loc)
+                    let next_url = resolve_redirect_target(current_full_url, loc)?
+                    let from_url = canonical_url(current_full_url)
                     match bloodyhttp.security.validate_request_url(next_url, policy) {
                         .Some(reason) => fail .SecurityBlocked("redirect blocked: ${reason}"),
                         .None => {}
                     }
-                    if !bloodyhttp.security.validate_redirect_scheme(current_full_url, next_url, policy) {
+                    if !bloodyhttp.security.validate_redirect_scheme(from_url, next_url, policy) {
                         fail .SecurityBlocked("HTTPS to HTTP downgrade redirect blocked")
                     }
 
                     let strip_creds = bloodyhttp.security.should_strip_credentials_on_redirect(
-                        current_full_url,
+                        from_url,
                         next_url,
                         policy,
                     )

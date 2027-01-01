@@ -35,4 +35,4 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 ## PR-08 — Release Candidate & Independent Verification (`BLOCKED`)
 - [ ] **PR08-01** (`BLOCKED`): Final release gate waits for PR-02, PR-03, PR-06, and PR-07 verification on Ubuntu 24.04 / Zorin OS 18.
 
-- [ ] **PR01-06** (`NOT STARTED`): Correctly resolve path-relative (`../next`), query-only (`?page=2`), and fragment-only (`#section`) HTTP redirect locations against the current URL; add regression tests for path, query, fragment, and origin-relative cases. Do not mark PR-01 fully verified until these pass.
+- [x] **PR01-06** (`VERIFIED`): Redirect `Location` values (path-relative, query-only, fragment-only, origin-relative, network-path, absolute) resolve with `http.resolve_location`. Regression tests in `src/transport/redirect_tests.blood`.

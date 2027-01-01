@@ -1,0 +1,142 @@
+namespace bloodyhttp.transport
+
+// PR01-06: redirect `Location` resolution.
+
+priv fn assert_resolves(base: str, location: str, expected: str) fails { TransportError } {
+    let got = resolve_redirect_target(base, location)?
+    assert got == expected
+}
+
+test "redirect resolution: path-relative locations" {
+    let base = "https://api.example.com/a/b/c?x=1"
+    assert_resolves(base, "d", "https://api.example.com/a/b/d")?
+    assert_resolves(base, "./d", "https://api.example.com/a/b/d")?
+    assert_resolves(base, "d/", "https://api.example.com/a/b/d/")?
+    assert_resolves(base, ".", "https://api.example.com/a/b/")?
+    assert_resolves(base, "..", "https://api.example.com/a/")?
+    assert_resolves(base, "../next", "https://api.example.com/a/next")?
+    assert_resolves(base, "../../next", "https://api.example.com/next")?
+    assert_resolves(base, "../../../../next", "https://api.example.com/next")?
+    assert_resolves(base, "d?y=2", "https://api.example.com/a/b/d?y=2")?
+}
+
+test "redirect resolution: query-only and fragment-only locations" {
+    let base = "https://api.example.com/a/b?x=1"
+    assert_resolves(base, "?page=2", "https://api.example.com/a/b?page=2")?
+    assert_resolves(base, "#section", "https://api.example.com/a/b?x=1")?
+    assert_resolves(base, "?page=2#section", "https://api.example.com/a/b?page=2")?
+    assert_resolves("https://api.example.com", "?page=2", "https://api.example.com/?page=2")?
+}
+
+test "redirect resolution: origin-relative, network-path, and absolute locations" {
+    let base = "https://api.example.com:8443/a/b?x=1"
+    assert_resolves(base, "/next", "https://api.example.com:8443/next")?
+    assert_resolves(base, "/a/../next", "https://api.example.com:8443/next")?
+    assert_resolves(base, "//cdn.other.com/final", "https://cdn.other.com/final")?
+    assert_resolves(base, "http://other.example.com/z", "http://other.example.com/z")?
+    assert_resolves("http://api.example.com/a", "//cdn.other.com/f", "http://cdn.other.com/f")?
+    assert_resolves("https://api.example.com:443/a", "b", "https://api.example.com/b")?
+}
+
+test "redirect resolution: rejects unusable locations" {
+    let bad = [
+        "ftp://example.com/x",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pw@evil.example.com/",
+        "a b",
+    ]
+    for location in bad {
+        let rejected = try {
+            let _ = resolve_redirect_target("https://api.example.com/a", location)?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert rejected
+    }
+}
+
+test "execute_http follows path, query, fragment, and origin-relative redirects" {
+    let cases = [
+        ("../next", "https://api.example.com/a/next"),
+        ("sibling", "https://api.example.com/a/b/sibling"),
+        ("?page=2", "https://api.example.com/a/b/start?page=2"),
+        ("/root", "https://api.example.com/root"),
+    ]
+    for (location, expected) in cases {
+        let hdr = http.ClientHeaders.new()
+        hdr.set("Location", location)?
+        let cfg = http.ClientStubConfig.empty()
+            .with_route(http.StubRoute.ok(.Get, .Target { target: "/a/b/start" }, 302u16, move hdr, []))
+            .with_route(http.StubRoute.text(.Get, .Prefix { prefix: "/" }, 200u16, "ok"))
+
+        provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(move cfg) } {
+            let src = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move src)
+
+            let spec = bloodyhttp.core.RequestSpec.get("r", "https://api.example.com/a/b/start")
+            let resp = execute_http(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+            assert resp.status == 200u16
+
+            let recorded = http.ClientStubCtrl.requests()
+            assert recorded.len() == 2u64
+            assert recorded[1].url == expected
+        }
+    }
+}
+
+test "execute_http stops a fragment-only redirect loop at the hop limit" {
+    let hdr = http.ClientHeaders.new()
+    hdr.set("Location", "#section")?
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/doc" }, 302u16, move hdr, []))
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(move cfg) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec.get("r", "https://api.example.com/doc")
+        let blocked = try {
+            let _ = execute_http(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked
+        assert http.ClientStubCtrl.requests().len() == MAX_REDIRECTS + 1u64
+    }
+}
+
+test "relative redirect from an explicit default port keeps credentials" {
+    let hdr = http.ClientHeaders.new()
+    hdr.set("Location", "next")?
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/a/start" }, 302u16, move hdr, []))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/a/next" }, 200u16, "ok"))
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(move cfg) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "r",
+            name: "Default port",
+            method: .Get,
+            url: "https://api.example.com:443/a/start",
+            params: [],
+            headers: [],
+            auth: .Bearer("secret-bearer"),
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let resp = execute_http(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+        assert resp.status == 200u16
+
+        let recorded = http.ClientStubCtrl.requests()
+        assert recorded.len() == 2u64
+        assert recorded[1].headers.contains("Authorization")
+    }
+}
