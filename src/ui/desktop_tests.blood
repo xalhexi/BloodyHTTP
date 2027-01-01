@@ -1,25 +1,68 @@
 namespace bloodyhttp.ui
 
-test "desktop reducer updates studio, socket lab, and openapi import state" {
+test "desktop reducer wires studio, auth, stale-req guard, socket lab, collections, and openapi" {
     let s = DesktopState.default()
-    reduce_desktop(mut s, .CycleMethod)
-    assert s.draft.method.to_str() == "POST"
 
-    reduce_desktop(mut s, .SetUrl("http://127.0.0.1:8080/internal"))
+    // 1. Strict policy blocks localhost by default; explicit toggle enables local_dev
+    reduce_desktop(mut s, .SetUrl("http://127.0.0.1:8080/health"))
     reduce_desktop(mut s, .SendRequest)
+    assert !s.is_sending
     assert s.status_banner.starts_with("Blocked:")
 
-    reduce_desktop(mut s, .SetUrl("https://api.example.com/v1/orders"))
+    reduce_desktop(mut s, .TogglePrivateIps)
+    assert s.allow_private_ips
     reduce_desktop(mut s, .SendRequest)
-    assert s.status_banner.starts_with("Request queued:")
+    assert s.is_sending
+    assert s.pending_effects.len() == 1u64
+    let first_id = s.active_req_id
 
-    reduce_desktop(mut s, .SelectTab(.SocketLab))
-    assert s.active_tab == .SocketLab
-    reduce_desktop(mut s, .ToggleWsConnect)
+    // 2. Stale HTTP completion with wrong req_id must not overwrite newer state
+    reduce_desktop(mut s, .HttpCompleted {
+        req_id: first_id + 99u64,
+        status: 500u16,
+        headers: [],
+        body_text: "stale",
+        bytes_received: 5u64,
+        ttfb_us: 1u64,
+        transfer_us: 1u64,
+        total_us: 2u64,
+    })
+    assert s.is_sending
+    assert s.resp_status == 0u16
+
+    // 3. Matching HTTP completion updates inspector and schedules history refresh
+    reduce_desktop(mut s, .HttpCompleted {
+        req_id: first_id,
+        status: 200u16,
+        headers: [bloodyhttp.core.KeyValue.new("Content-Type", "application/json")],
+        body_text: r#"{"ok":true}"#,
+        bytes_received: 11u64,
+        ttfb_us: 500u64,
+        transfer_us: 200u64,
+        total_us: 700u64,
+    })
+    assert !s.is_sending
+    assert s.resp_status == 200u16
+    assert s.resp_body_pretty.contains("\"ok\"")
+
+    // 4. Socket Lab does NOT fabricate outbound frames before wire send succeeds
+    reduce_desktop(mut s, .SetWsUrl("ws://127.0.0.1:9001/ws"))
+    reduce_desktop(mut s, .ConnectWs)
+    assert s.ws_state_label == "Connecting..."
+    reduce_desktop(mut s, .SendWsMessage)
+    assert s.status_banner == "Connect WebSocket before sending"
+
+    reduce_desktop(mut s, .WsConnected { session_id: s.ws_session_id })
+    assert s.ws_is_open
+    reduce_desktop(mut s, .WsFrameSent { session_id: s.ws_session_id, text: "ping", timestamp_ns: 10i64 })
     assert s.ws_lab.tabs.len() == 1u64
+    assert s.ws_lab.tabs[0].timeline.len() == 2u64
 
-    reduce_desktop(mut s, .SelectTab(.OpenApi))
-    reduce_desktop(mut s, .SetOpenApiSpec(r#"{"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{"/ping":{"get":{"summary":"Ping"}}}}"#))
+    // 5. OpenAPI import populates real collection in workspace
+    reduce_desktop(mut s, .SetOpenApiCollection("Petstore"))
+    reduce_desktop(mut s, .SetOpenApiSpec(r#"{"openapi":"3.0.3","info":{"title":"Pets"},"servers":[{"url":"https://api.example.com"}],"paths":{"/pets":{"get":{"summary":"List"}}}}"#))
     reduce_desktop(mut s, .RunOpenApiImport)
-    assert s.status_banner == "Imported 1 requests (0 unsupported)"
+    assert s.engine.workspace.collections.len() == 1u64
+    assert s.engine.workspace.collections[0].name == "Petstore"
+    assert s.engine.workspace.collections[0].requests.len() == 1u64
 }

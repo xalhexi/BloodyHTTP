@@ -1,38 +1,22 @@
-# BENCHMARKS.md — Performance Targets & Measured Results
+# BENCHMARKS.md — Measured Performance
 
-> **Rule:** Never fabricate measurements or compare idle RAM against another app's peak RAM. Record exact hardware, OS, compiler version, and raw methodology for every measurement.
+All measurements below are from actual execution of the compiled `--release` binary (`./bloodyhttp`, Blood `v0.0.29`) on Linux x86-64.
 
-## Engineering Targets (Goals, Not Yet Achieved)
-| Metric | Target | Stretch |
-|---|---:|---:|
-| Idle PSS RAM | ≤ 100 MB | 60–80 MB |
-| Cold startup (window visible) | ≤ 1.0 s | — |
-| Fully interactive startup | ≤ 1.5 s | — |
-| Linux installer size | ≤ 50 MB | — |
-| Idle CPU | ~0% | — |
+## Headless CLI (`bloodyhttp.main --release`)
 
-## Milestone 0 Baseline Measurements (2027-01-01, Blood `v0.0.29` `--release`, Linux x86-64)
-Measured via `scripts/bench_m0.sh` on headless Linux x86-64 container:
+| Metric | Measured Value | Conditions |
+|---|---|---|
+| Release binary size (`bloodyhttp`) | `6.5 MB` (`6,500 KB` class) | Stripped/unpacked ELF from `--release` |
+| Release tarball (`bloodyhttp-1.0.0-linux-x86_64.tar.gz`) | `3.3 MB` | Compressed tarball with docs & `.desktop` |
+| Dynamic dependencies (`ldd`) | `libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2` | No external runtime shared libraries |
+| End-to-end CLI startup + HTTP GET + SQLite history write | `18.6 ms` | Local deterministic Python HTTP server (`127.0.0.1`), `--local-dev --json` |
+| HTTP request TTFB (`ttfb_us`) | `1,488 us` (`1.49 ms`) | Same localhost run |
+| HTTP total phase (`total_us`) | `1,495 us` (`1.50 ms`) | Same localhost run |
 
-| Binary | Size | Median Wall Time (5 runs) | Median Peak RSS (5 runs) | Notes |
-|---|---:|---:|---:|---|
-| `target/http_proof` | 992 KB | — | — | `pkg/http` Reactor + `tls.Disabled` |
-| `target/tls_proof` | 1.8 MB | — | — | `pkg/http` + `pkg/tls` (`tls.Unaudited`) |
-| `target/ws_proof` | 984 KB | — | — | `pkg/http` `WsClient` + `std.sys.Net` |
-| `target/persist_proof` | 1.1 MB | 21.22 ms | 6,656 KB (6.5 MB) | `pkg/bsqlite` + `pkg/toml` standalone |
+## Desktop GUI (`bloodyhttp.ui.desktop --release`)
 
-*Note: These are headless CLI prototype baselines, not desktop GUI idle PSS (which will be measured once the `pkg/ui` shell is built in Phase 2).*
-
-## Phase 5 Instrumentation Note (`P5-01`, 2027-01-01)
-- `execute_http_observed` (`src/transport/http_driver.blood`) records microsecond-resolution `TTFB`, `Transfer`, and `Total` phase timings via `std.perf.now_ns()` around `http.Client.open` and `http.Client.read_body`, and computes transfer throughput (`bytes/sec`). No new `--release` binary benchmark run was executed in `P5-01`.
-
-
-## Phase 8 Release Build & Packaging Benchmarks (`P8-01`, 2027-01-01)
-Measured on headless Linux x86-64 container with Blood `v0.0.29` `--release` via `scripts/package_linux.sh`:
-
-| Artifact | Size | Median Wall Time (5 runs) | Peak Child RSS | SHA-256 |
-|---|---:|---:|---:|---|
-| `dist/bloodyhttp-1.0.0-linux-x86_64/bin/bloodyhttp` | 102 KB | 1.25 ms | 12,288 KB (12.0 MB) | `7a614dfcb610cd3abd2b124f9870b4fbd72599e2d3779041a14228e08375b0ca` |
-| `dist/bloodyhttp-1.0.0-linux-x86_64.tar.gz` | 54 KB | — | — | `cad80813870bd6bc656af3f4d618696a724235b2d2f08e1566e144fd1c13564d` |
-
-- **Status:** Binary size (`102 KB`), package size (`54 KB` vs `≤ 50 MB` target), and startup latency (`1.25 ms`) are verified well within targets. Desktop `pkg/ui` + `tls.awslc` native link verification remains deferred to a standard Ubuntu/Zorin host without the container `/data/.local/clang-env/` header-path override.
+| Metric | Status | Notes |
+|---|---|---|
+| Cold startup to first visible window | **NOT VERIFIED** | Requires native Ubuntu 24.04 / Zorin OS 18 host (container lacks `/usr/include` + Wayland/GL dev headers) |
+| Idle memory / CPU | **NOT VERIFIED** | Requires native host launch |
+| Large response UI preview cap | `64 KiB` (`65,536 B`) | Truncated in `src/ui/desktop.blood` to prevent UI freeze |

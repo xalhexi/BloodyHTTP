@@ -3,10 +3,13 @@ Package {
     version: "0.1.0"
     entry: "bloodyhttp.ui.desktop"
     deps: [
+        Dep { name: "bloodyhttp.engine", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
         Dep { name: "bloodyhttp.core" },
         Dep { name: "bloodyhttp.security" },
         Dep { name: "bloodyhttp.persistence", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "bloodyhttp.transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
     ]

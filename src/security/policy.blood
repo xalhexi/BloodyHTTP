@@ -52,6 +52,7 @@ pub fn is_sensitive_header(name: str) -> bool {
         || ascii_lower_eq(trimmed, "set-cookie")
         || ascii_lower_eq(trimmed, "proxy-authorization")
         || ascii_lower_eq(trimmed, "x-api-key")
+        || ascii_lower_eq(trimmed, "x-auth-token")
 }
 
 /// Masks sensitive header values for logs, history, and crash dumps.
@@ -223,9 +224,37 @@ priv fn parse_ipv4_octets(host: str) -> Option<(u8, u8, u8, u8)> {
     .Some((octets[0], octets[1], octets[2], octets[3]))
 }
 
-/// Returns true for localhost, loopback, link-local, or RFC1918/ULA private addresses.
+priv fn strip_trailing_dots(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let end = raw.len()
+    while end > 0u64 && raw[end - 1u64] == 46u8 {
+        end -= 1u64
+    }
+    if end == raw.len() {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < end {
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    (out.to_str() ?? s).clone()
+}
+
+priv fn is_private_ipv4_octets(a: u8, b: u8) -> bool {
+    a == 0u8
+        || a == 10u8
+        || a == 127u8
+        || (a == 100u8 && b >= 64u8 && b <= 127u8)
+        || (a == 169u8 && b == 254u8)
+        || (a == 172u8 && b >= 16u8 && b <= 31u8)
+        || (a == 192u8 && b == 168u8)
+}
+
+/// Returns true for localhost, loopback, link-local, CGNAT, or RFC1918/ULA private addresses.
 pub fn is_private_or_loopback_host(host: str) -> bool {
-    let h = ascii_lower_str(host.trim())
+    let h = strip_trailing_dots(ascii_lower_str(host.trim()))
     if h == "" {
         return true
     }
@@ -237,16 +266,63 @@ pub fn is_private_or_loopback_host(host: str) -> bool {
             return true
         }
     }
-    match parse_ipv4_octets(h) {
-        .Some((a, b, _, _)) => {
-            a == 0u8
-                || a == 10u8
-                || a == 127u8
-                || (a == 169u8 && b == 254u8)
-                || (a == 172u8 && b >= 16u8 && b <= 31u8)
-                || (a == 192u8 && b == 168u8)
+    if h.starts_with("::ffff:") {
+        let mapped = h[7..h.len()]
+        match parse_ipv4_octets(mapped) {
+            .Some((a, b, _, _)) => return is_private_ipv4_octets(a, b),
+            .None => return true,
         }
+    }
+    match parse_ipv4_octets(h) {
+        .Some((a, b, _, _)) => is_private_ipv4_octets(a, b),
         .None => false,
+    }
+}
+
+/// Redacts embedded `user:pass@` authority credentials from a URL before logging or persisting.
+pub fn redact_url_userinfo(url: str) -> str {
+    let raw = std.bytes.of_str(url)
+    let i: u64 = 0u64
+    let auth_start: u64 = 0u64
+    while i + 2u64 < raw.len() {
+        if raw[i] == 58u8 && raw[i + 1u64] == 47u8 && raw[i + 2u64] == 47u8 {
+            auth_start = i + 3u64
+            break
+        }
+        i += 1u64
+    }
+    if auth_start == 0u64 {
+        return url.clone()
+    }
+    let at_pos: Option<u64> = .None
+    let j = auth_start
+    while j < raw.len() {
+        let ch = raw[j]
+        if ch == 47u8 || ch == 63u8 || ch == 35u8 {
+            break
+        }
+        if ch == 64u8 {
+            at_pos = .Some(j)
+        }
+        j += 1u64
+    }
+    match at_pos {
+        .None => url.clone(),
+        .Some(at_idx) => {
+            let out = std.bytes.Bytes.new()
+            let k: u64 = 0u64
+            while k < auth_start {
+                out.push_byte(raw[k])
+                k += 1u64
+            }
+            out.push_str("[REDACTED]@")
+            let m = at_idx + 1u64
+            while m < raw.len() {
+                out.push_byte(raw[m])
+                m += 1u64
+            }
+            (out.to_str() ?? url).clone()
+        }
     }
 }
 

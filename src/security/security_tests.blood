@@ -50,3 +50,17 @@ test "cross-origin redirect strips credentials when origin differs" {
     assert should_strip_credentials_on_redirect("https://api.example.com:443/a", "https://api.example.com:8443/b", strict)
     assert !should_strip_credentials_on_redirect("https://api.example.com/a", "https://api.example.com/b", strict)
 }
+
+test "trailing-dot, ipv4-mapped ipv6, cgnat, and url userinfo redaction" {
+    let strict = SecurityPolicy.strict()
+    assert validate_request_url("http://localhost./admin", strict) is .Some(_)
+    assert validate_request_url("http://127.0.0.1./admin", strict) is .Some(_)
+    assert validate_request_url("http://[::ffff:127.0.0.1]/admin", strict) is .Some(_)
+    assert validate_request_url("http://[::ffff:169.254.169.254]/latest", strict) is .Some(_)
+    assert validate_request_url("http://100.64.0.1/internal", strict) is .Some(_)
+    assert is_sensitive_header("X-Auth-Token")
+
+    let clean_url = redact_url_userinfo("https://alice:s3cr3t@api.example.com/v1/me?x=1")
+    assert clean_url == "https://[REDACTED]@api.example.com/v1/me?x=1"
+    assert !clean_url.contains("s3cr3t")
+}

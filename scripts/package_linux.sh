@@ -10,9 +10,9 @@ TAR_PATH="${ROOT_DIR}/dist/${PKG_NAME}.tar.gz"
 
 cd "${ROOT_DIR}"
 
-echo "[1/4] Checking and testing workspace..."
+echo "[1/4] Checking workspace and testing headless packages (uncached)..."
 ./scripts/bloodw check
-./scripts/bloodw test
+BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test bloodyhttp.core bloodyhttp.security bloodyhttp.persistence bloodyhttp.transport bloodyhttp.engine bloodyhttp
 
 echo "[2/4] Building release binary..."
 ./scripts/bloodw build bloodyhttp.main --release

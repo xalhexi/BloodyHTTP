@@ -157,9 +157,356 @@ pub fn run_headless_and_record(
     outcome
 }
 
-pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host } {
-        let _ = bloodyhttp.security.redact_headers([])
-        std.sys.Stdio.write_out("BloodyHTTP Core v0.1.0 (Phase 1 Application Core)\n")?
+priv fn print_cli_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(
+        "BloodyHTTP v1.0.0 — Headless API Client & Collection Runner\n\nUsage:\n  bloodyhttp request <METHOD> <URL> [--header K:V]... [--body JSON] [--local-dev] [--data-dir DIR] [--json]\n  bloodyhttp run <collection.toml> [--env <env.toml>] [--local-dev] [--stop-on-fail] [--json]\n  bloodyhttp openapi <spec.json> [--out <collection.toml>] [--server N]\n  bloodyhttp --help\n"
+    )?
+}
+
+priv fn split_header_kv(raw: str) -> Option<bloodyhttp.core.KeyValue> {
+    let bytes = std.bytes.of_str(raw)
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 58u8 {
+            let k = raw[0..i].trim().clone()
+            let v = if i + 1u64 < raw.len() { raw[i + 1u64..raw.len()].trim().clone() } else { "" }
+            if k != "" {
+                return .Some(bloodyhttp.core.KeyValue.new(k, v))
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn parse_u64_ascii(s: str) -> Option<u64> {
+    let raw = std.bytes.of_str(s.trim())
+    if raw.len() == 0u64 {
+        return .None
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        val = val * 10u64 + (ch - 48u8).to_u64()
+        i += 1u64
+    }
+    .Some(val)
+}
+
+priv fn cli_run_request(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2u64 {
+        std.sys.Stdio.write_err_bytes("error: usage: bloodyhttp request <METHOD> <URL> [options]\n")?
+        return 2u8
+    }
+    let method = bloodyhttp.core.HttpMethod.from_str(args[0])
+    let url = args[1].clone()
+    let headers: Vec<bloodyhttp.core.KeyValue> = []
+    let body: bloodyhttp.core.BodySpec = .None
+    let local_dev = false
+    let json_out = false
+    let data_dir = ""
+
+    let i: u64 = 2u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--local-dev" {
+            local_dev = true
+            i += 1u64
+        } else if a == "--json" {
+            json_out = true
+            i += 1u64
+        } else if a == "--header" && i + 1u64 < args.len() {
+            match split_header_kv(args[i + 1u64]) {
+                .Some(kv) => headers.push(kv),
+                .None => {
+                    std.sys.Stdio.write_err_bytes("error: invalid header (expected K:V)\n")?
+                    return 2u8
+                }
+            }
+            i += 2u64
+        } else if a == "--body" && i + 1u64 < args.len() {
+            body = .Json(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--data-dir" && i + 1u64 < args.len() {
+            data_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            std.sys.Stdio.write_err_bytes("error: unknown or incomplete option: ${a}\n")?
+            return 2u8
+        }
+    }
+
+    let policy = if local_dev {
+        bloodyhttp.security.SecurityPolicy.local_dev()
+    } else {
+        bloodyhttp.security.SecurityPolicy.strict()
+    }
+    let eng = bloodyhttp.engine.AppEngine.new("cli", data_dir, policy)
+    let spec = bloodyhttp.core.RequestSpec {
+        id: "cli-req",
+        name: "CLI Request",
+        method,
+        url,
+        params: [],
+        headers,
+        auth: .None,
+        body,
+        timeout: bloodyhttp.core.TimeoutSpec.default(),
+    }
+
+    let src = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move src)
+    let reactor_cfg = bloodyhttp.transport.reactor_config_for_policy(policy)
+
+    let outcome = provide { http.Client.Reactor(reactor_cfg) } {
+        eng.execute_http(move spec, src.token(), 0i64)
+    }
+
+    match outcome {
+        .Completed { summary, timing, .. } => {
+            let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str() ?? "<binary ${summary.bytes_received} bytes>"
+            if json_out {
+                std.sys.Stdio.write_out(
+                    "{\"status\":${summary.status},\"bytes\":${summary.bytes_received},\"ttfb_us\":${timing.ttfb.duration_us},\"transfer_us\":${timing.transfer.duration_us},\"total_us\":${timing.total.duration_us}}\n"
+                )?
+            } else {
+                std.sys.Stdio.write_out(
+                    "HTTP ${summary.status} (${summary.bytes_received} bytes, total ${timing.total.duration_us} us, ttfb ${timing.ttfb.duration_us} us)\n"
+                )?
+                for h in summary.headers {
+                    let safe_v = bloodyhttp.security.redact_header_value(h.key, h.value)
+                    std.sys.Stdio.write_out("${h.key}: ${safe_v}\n")?
+                }
+                std.sys.Stdio.write_out("\n${body_text}\n")?
+            }
+            if summary.status >= 400u16 { 1u8 } else { 0u8 }
+        }
+        .Cancelled(_) => {
+            std.sys.Stdio.write_err_bytes("cancelled\n")?
+            1u8
+        }
+        .Failed(ev) => {
+            let msg = match ev {
+                .RequestFailed { error, .. } => error,
+                _ => "request failed",
+            }
+            std.sys.Stdio.write_err_bytes("error: ${msg}\n")?
+            1u8
+        }
+    }
+}
+
+priv fn cli_run_collection(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 1u64 {
+        std.sys.Stdio.write_err_bytes("error: usage: bloodyhttp run <collection.toml> [--env <env.toml>] [--local-dev] [--stop-on-fail] [--json]\n")?
+        return 2u8
+    }
+    let col_path = args[0]
+    let env_path = ""
+    let local_dev = false
+    let stop_on_failure = false
+    let json_out = false
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--local-dev" {
+            local_dev = true
+            i += 1u64
+        } else if a == "--stop-on-fail" {
+            stop_on_failure = true
+            i += 1u64
+        } else if a == "--json" {
+            json_out = true
+            i += 1u64
+        } else if a == "--env" && i + 1u64 < args.len() {
+            env_path = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            std.sys.Stdio.write_err_bytes("error: unknown or incomplete option: ${a}\n")?
+            return 2u8
+        }
+    }
+
+    let col = try {
+        bloodyhttp.persistence.load_collection_toml(col_path)?
+    } catch {
+        _ => {
+            std.sys.Stdio.write_err_bytes("error: failed to load collection '${col_path}'\n")?
+            return 2u8
+        }
+    }
+
+    let policy = if local_dev {
+        bloodyhttp.security.SecurityPolicy.local_dev()
+    } else {
+        bloodyhttp.security.SecurityPolicy.strict()
+    }
+    let eng = bloodyhttp.engine.AppEngine.new("cli", "", policy)
+    if env_path != "" {
+        try {
+            let env = bloodyhttp.persistence.load_environment_toml(env_path)?
+            let env_name = env.name.clone()
+            eng.workspace.upsert_environment(move env)
+            let _ = eng.workspace.select_environment(env_name)
+        } catch {
+            _ => {
+                std.sys.Stdio.write_err_bytes("error: failed to load environment '${env_path}'\n")?
+                return 2u8
+            }
+        }
+    }
+    let col_name = col.name.clone()
+    eng.workspace.upsert_collection(move col)
+
+    let src = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move src)
+    let reactor_cfg = bloodyhttp.transport.reactor_config_for_policy(policy)
+
+    let report_opt: Option<bloodyhttp.core.CollectionRunReport> = provide { http.Client.Reactor(reactor_cfg) } {
+        let out: Option<bloodyhttp.core.CollectionRunReport> = .None
+        for c in eng.workspace.collections {
+            if c.name == col_name {
+                let steps: Vec<bloodyhttp.core.TestStep> = [
+                    bloodyhttp.core.TestStep {
+                        request: r.clone(),
+                        assertions: [],
+                        extractions: [],
+                    }
+                    for r in c.requests
+                ]
+                out = .Some(run_collection_tests(
+                    c.name,
+                    steps.view_of(),
+                    eng.workspace.active_variables().view_of(),
+                    policy,
+                    src.token(),
+                    TestRunnerConfig { stop_on_failure },
+                ))
+                break
+            }
+        }
+        out
+    }
+
+    match report_opt {
+        .None => {
+            std.sys.Stdio.write_err_bytes("error: collection not found\n")?
+            2u8
+        }
+        .Some(rep) => {
+            if json_out {
+                std.sys.Stdio.write_out(
+                    "{\"collection\":\"${rep.collection_name}\",\"passed_steps\":${rep.passed_steps},\"failed_steps\":${rep.failed_steps},\"total_assertions\":${rep.total_assertions},\"passed_assertions\":${rep.passed_assertions}}\n"
+                )?
+            } else {
+                std.sys.Stdio.write_out(
+                    "Collection '${rep.collection_name}': ${rep.passed_steps} passed, ${rep.failed_steps} failed\n"
+                )?
+                for st in rep.step_outcomes {
+                    let tag = if st.passed { "PASS" } else { "FAIL" }
+                    std.sys.Stdio.write_out("  [${tag}] ${st.request_name} (${st.status}, ${st.elapsed_ms} ms)\n")?
+                }
+            }
+            if rep.failed_steps > 0u64 { 1u8 } else { 0u8 }
+        }
+    }
+}
+
+priv fn cli_run_openapi(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 1u64 {
+        std.sys.Stdio.write_err_bytes("error: usage: bloodyhttp openapi <spec.json> [--out <collection.toml>] [--server N]\n")?
+        return 2u8
+    }
+    let spec_path = args[0]
+    let out_path = ""
+    let server_idx: u64 = 0u64
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--server" && i + 1u64 < args.len() {
+            server_idx = parse_u64_ascii(args[i + 1u64]) ?? 0u64
+            i += 2u64
+        } else {
+            std.sys.Stdio.write_err_bytes("error: unknown or incomplete option: ${a}\n")?
+            return 2u8
+        }
+    }
+
+    let raw = try {
+        std.sys.Fs.read(spec_path)?
+    } catch {
+        e => {
+            std.sys.Stdio.write_err_bytes("error: failed to read OpenAPI file: ${e}\n")?
+            return 2u8
+        }
+    }
+    let raw_text = raw.view_of().to_str() ?? ""
+    let eng = bloodyhttp.engine.AppEngine.new("cli", "", bloodyhttp.security.SecurityPolicy.strict())
+    let summary = try {
+        eng.import_openapi("", raw_text, server_idx)?
+    } catch {
+        bloodyhttp.core.ImportError.EmptyInput => {
+            std.sys.Stdio.write_err_bytes("error: empty OpenAPI input\n")?
+            return 1u8
+        }
+        bloodyhttp.core.ImportError.MissingUrl => {
+            std.sys.Stdio.write_err_bytes("error: missing server URL in OpenAPI spec\n")?
+            return 1u8
+        }
+        bloodyhttp.core.ImportError.InvalidJson(msg) => {
+            std.sys.Stdio.write_err_bytes("error: invalid OpenAPI JSON: ${msg}\n")?
+            return 1u8
+        }
+    }
+
+    std.sys.Stdio.write_out(
+        "OpenAPI '${summary.title}': imported=${summary.report.imported_count}, skipped=${summary.report.skipped.len()}, unsupported=${summary.report.unsupported.len()}, warnings=${summary.report.warnings.len()}\n"
+    )?
+    if out_path != "" && eng.workspace.collections.len() > 0u64 {
+        try {
+            bloodyhttp.persistence.save_collection_toml(out_path, eng.workspace.collections[0])?
+            std.sys.Stdio.write_out("Saved collection to ${out_path}\n")?
+        } catch {
+            e => {
+                std.sys.Stdio.write_err_bytes("error: failed to write collection: ${e}\n")?
+                return 1u8
+            }
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup } {
+        let args = std.os.args()
+        let code = try {
+            if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+                print_cli_usage()?
+                0u8
+            } else if args[0] == "request" {
+                cli_run_request(args[1..args.len()])?
+            } else if args[0] == "run" {
+                cli_run_collection(args[1..args.len()])?
+            } else if args[0] == "openapi" {
+                cli_run_openapi(args[1..args.len()])?
+            } else {
+                std.sys.Stdio.write_err_bytes("error: unknown command '${args[0]}'\n")?
+                print_cli_usage()?
+                2u8
+            }
+        } catch {
+            _ => 1u8,
+        }
+        code
     }
 }

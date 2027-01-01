@@ -209,3 +209,48 @@ test "workspace manager handles environments, collections, and TOML string round
         toml.Error { .. } => assert false,
     }
 }
+
+test "collection export preserves params, headers, body, auth kind, timeouts while stripping secrets" {
+    let col = CollectionSpec {
+        name: "Auth & Body",
+        requests: [
+            bloodyhttp.core.RequestSpec {
+                id: "req-full",
+                name: "Create Item",
+                method: .Post,
+                url: "https://alice:topsecret@api.example.com/items",
+                params: [bloodyhttp.core.KeyValue { key: "dry", value: "1", enabled: false }],
+                headers: [
+                    bloodyhttp.core.KeyValue.new("Accept", "application/json"),
+                    bloodyhttp.core.KeyValue.new("X-API-Key", "do-not-leak-header"),
+                ],
+                auth: .Bearer("do-not-leak-bearer"),
+                body: .Json(r#"{"item":"widget"}"#),
+                timeout: bloodyhttp.core.TimeoutSpec {
+                    connect_ms: 3_000u64,
+                    headers_ms: 4_000u64,
+                    idle_ms: 5_000u64,
+                    total_ms: 12_000u64,
+                },
+            },
+        ],
+    }
+
+    let exported = export_collection_toml_str(col)
+    assert !exported.contains("topsecret")
+    assert !exported.contains("do-not-leak-header")
+    assert !exported.contains("do-not-leak-bearer")
+
+    let imported = import_collection_toml_str(exported)?
+    assert imported.requests.len() == 1u64
+    let r = imported.requests[0]
+    assert r.method.to_str() == "POST"
+    assert r.params.len() == 1u64
+    assert !r.params[0].enabled
+    assert r.headers.len() == 2u64
+    assert r.headers[0].value == "application/json"
+    assert r.headers[1].value == ""
+    assert r.auth is .Bearer(_)
+    assert r.body is .Json(_)
+    assert r.timeout.total_ms == 12_000u64
+}

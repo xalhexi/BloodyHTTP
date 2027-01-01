@@ -160,3 +160,69 @@ test "ws_driver validates connect URLs and bounds payload size" {
     }
     assert blocked_frame
 }
+
+test "execute_http enforces redirect security: downgrade, SSRF target, max hops, and cross-origin credential stripping" {
+    let hdr_downgrade = http.ClientHeaders.new()
+    hdr_downgrade.set("Location", "http://api.example.com/insecure")?
+    let hdr_ssrf = http.ClientHeaders.new()
+    hdr_ssrf.set("Location", "https://127.0.0.1:8443/admin")?
+    let hdr_loop = http.ClientHeaders.new()
+    hdr_loop.set("Location", "https://api.example.com/loop")?
+    let hdr_cross = http.ClientHeaders.new()
+    hdr_cross.set("Location", "https://cdn.other.com/final")?
+
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/downgrade" }, 302u16, move hdr_downgrade, []))
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/ssrf" }, 302u16, move hdr_ssrf, []))
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/loop" }, 302u16, move hdr_loop, []))
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/cross" }, 302u16, move hdr_cross, []))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/final" }, 200u16, "ok-final"))
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(move cfg) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+
+        let blocked_down = try {
+            let _ = execute_http(bloodyhttp.core.RequestSpec.get("r1", "https://api.example.com/downgrade"), strict, src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked_down
+
+        let blocked_ssrf = try {
+            let _ = execute_http(bloodyhttp.core.RequestSpec.get("r2", "https://api.example.com/ssrf"), strict, src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked_ssrf
+
+        let blocked_loop = try {
+            let _ = execute_http(bloodyhttp.core.RequestSpec.get("r3", "https://api.example.com/loop"), strict, src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked_loop
+
+        let cross_spec = bloodyhttp.core.RequestSpec {
+            id: "r4",
+            name: "Cross Origin",
+            method: .Get,
+            url: "https://api.example.com/cross",
+            params: [],
+            headers: [bloodyhttp.core.KeyValue.new("X-API-Key", "secret-key")],
+            auth: .Bearer("secret-bearer"),
+            body: .None,
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let resp = execute_http(cross_spec, strict, src.token())?
+        assert resp.status == 200u16
+        assert (std.bytes.Bytes.from_vec(resp.body.clone()).to_str() ?? "") == "ok-final"
+    }
+}

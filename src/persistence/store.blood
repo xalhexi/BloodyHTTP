@@ -55,11 +55,12 @@ pub fn HistoryStore.record_redacted(
     elapsed_ms: u64,
     timestamp_ns: i64,
 ) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let safe_url = bloodyhttp.security.redact_url_userinfo(url)
     let req_h = format_redacted_headers(req_headers)
     let resp_h = format_redacted_headers(resp_headers)
     let params: Vec<bsqlite.OwnedVal> = [
         .Text(std.bytes.of_str(method)),
-        .Text(std.bytes.of_str(url)),
+        .Text(std.bytes.of_str(safe_url)),
         .Int(status.to_i64()),
         .Int(elapsed_ms.to_i64()),
         .Int(timestamp_ns),

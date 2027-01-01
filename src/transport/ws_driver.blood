@@ -94,3 +94,108 @@ pub fn ws_phase_to_state(phase: http.WsPhase) -> bloodyhttp.core.WsSessionState 
         .Closed => .Closed { code: 1000u16, reason: "" },
     }
 }
+
+pub enum WsLiveEvent {
+    None,
+    Text(str),
+    Binary(u64),
+    Ping(u64),
+    Pong(u64),
+    Closed { code: u16, reason: str },
+}
+
+/// Live RFC 6455 WebSocket connection wrapper enforcing `SecurityPolicy` and payload bounds.
+pub struct WsLiveConn {
+    priv conn: http.WsConn,
+}
+
+priv fn map_ws_conn_error(err: http.WsConnError) -> TransportError {
+    match err {
+        http.WsConnError.Protocol(e) => .Http("ws protocol: ${e}"),
+        http.WsConnError.Transport(e) => .Http("ws transport: ${e}"),
+    }
+}
+
+pub fn WsLiveConn.connect(
+    url: str,
+    policy: bloodyhttp.security.SecurityPolicy,
+    max_payload_bytes: u64,
+) -> WsLiveConn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { TransportError } {
+    validate_ws_connect_url(url, policy)?
+    let cap = if max_payload_bytes == 0u64 { 1_048_576u64 } else { max_payload_bytes }
+    let dial_cfg = http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: policy.allow_private_ips,
+        connect_timeout_ms: 10_000u64,
+        client: http.WsClientConfig {
+            max_frame_bytes: cap,
+            max_message_bytes: cap,
+            max_header_bytes: 16_384u64,
+            auto_pong: true,
+        },
+    }
+    let conn = try {
+        http.WsConn.connect(url, [], .None, dial_cfg)?
+    } catch {
+        err => fail map_ws_conn_error(err),
+    }
+    WsLiveConn { conn }
+}
+
+pub fn WsLiveConn.send_text(
+    mut ws: WsLiveConn,
+    text: str,
+    max_payload_bytes: u64,
+    timeout_ms: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { TransportError } {
+    if std.bytes.of_str(text).len() > max_payload_bytes {
+        fail .SecurityBlocked("WebSocket payload exceeded max_payload_bytes")
+    }
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    try {
+        ws.conn.send_text(text, deadline)?
+    } catch {
+        err => fail map_ws_conn_error(err),
+    }
+}
+
+pub fn WsLiveConn.poll_event(
+    mut ws: WsLiveConn,
+    timeout_ms: u64,
+) -> WsLiveEvent needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { TransportError } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    let ev_opt = try {
+        ws.conn.next_event(deadline)?
+    } catch {
+        http.WsConnError.Transport(http.FetchError.Timeout { .. }) => return .None,
+        err => fail map_ws_conn_error(err),
+    }
+    match move ev_opt {
+        .None => .Closed { code: 1000u16, reason: "closed" },
+        .Some(ev) => match move ev {
+            http.WsEvent.Opened { .. } => .None,
+            http.WsEvent.Message(msg) => match move msg {
+                http.WsMessage.Text(text) => .Text(text),
+                http.WsMessage.Binary(bytes) => .Binary(bytes.len()),
+            },
+            http.WsEvent.Ping(bytes) => .Ping(bytes.len()),
+            http.WsEvent.Pong(bytes) => .Pong(bytes.len()),
+            http.WsEvent.Closed(closed) => match closed {
+                http.WsClosed.Clean(info) => match info {
+                    http.WsClose.NoStatus => .Closed { code: 1005u16, reason: "" },
+                    http.WsClose.Status { code, reason } => .Closed { code, reason },
+                },
+                http.WsClosed.Abnormal => .Closed { code: 1006u16, reason: "abnormal close" },
+            },
+        },
+    }
+}
+
+pub fn WsLiveConn.close(
+    move ws: WsLiveConn,
+    timeout_ms: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    http.WsConn.close(move ws.conn, http.WsClose.normal(), timeout_ms)
+}

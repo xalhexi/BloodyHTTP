@@ -4,6 +4,7 @@ Workspace {
         "src/security",
         "src/persistence",
         "src/transport",
+        "src/engine",
         "src/app",
         "src/ui",
     ]

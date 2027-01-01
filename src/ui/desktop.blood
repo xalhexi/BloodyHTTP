@@ -5,51 +5,293 @@ pub enum WorkspaceTab {
     Studio,
     SocketLab,
     OpenApi,
+    Collections,
+    History,
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
+pub enum StudioSubTab {
+    Params,
+    Headers,
+    Auth,
+    Body,
+    Settings,
+}
+
+@derive(Copy, Eq)
+pub enum RespSubTab {
+    Pretty,
+    Raw,
+    Headers,
+    Summary,
+}
+
+pub enum UiEffect {
+    SendHttp {
+        req_id: u64,
+        spec: bloodyhttp.core.RequestSpec,
+        policy: bloodyhttp.security.SecurityPolicy,
+    },
+    CancelHttp {
+        req_id: u64,
+    },
+    ConnectWs {
+        session_id: u64,
+        url: str,
+        policy: bloodyhttp.security.SecurityPolicy,
+        max_payload_bytes: u64,
+    },
+    SendWs {
+        session_id: u64,
+        text: str,
+        max_payload_bytes: u64,
+    },
+    DisconnectWs {
+        session_id: u64,
+    },
+    SaveCollection {
+        collection_name: str,
+    },
+    RefreshHistory {
+        query: str,
+    },
+}
+
 pub enum DesktopMsg {
     SelectTab(WorkspaceTab),
+    SelectStudioSubTab(StudioSubTab),
+    SelectRespSubTab(RespSubTab),
+    TogglePrivateIps,
+
+    // HTTP Studio
     CycleMethod,
     SetUrl(str),
-    SetHeaders(str),
+    SetRequestName(str),
+    SetParamKey(str),
+    SetParamVal(str),
+    AddParam,
+    ToggleParam(u64),
+    RemoveParam(u64),
+    SetHeaderKey(str),
+    SetHeaderVal(str),
+    AddHeader,
+    ToggleHeader(u64),
+    RemoveHeader(u64),
+    CycleAuthKind,
+    SetBearerToken(str),
+    SetBasicUser(str),
+    SetBasicPass(str),
+    SetApiKeyHeader(str),
+    SetApiKeyValue(str),
+    CycleBodyKind,
     SetBody(str),
+    FormatJsonBody,
+    SetTimeoutMs(str),
     SendRequest,
+    CancelRequest,
+    HttpCompleted {
+        req_id: u64,
+        status: u16,
+        headers: Vec<bloodyhttp.core.KeyValue>,
+        body_text: str,
+        bytes_received: u64,
+        ttfb_us: u64,
+        transfer_us: u64,
+        total_us: u64,
+    },
+    HttpCancelled {
+        req_id: u64,
+    },
+    HttpFailed {
+        req_id: u64,
+        error: str,
+    },
+
+    // Collections & Environments
+    SetNewColName(str),
+    CreateCollection,
+    SelectCollection(str),
+    DeleteCollection(str),
+    SaveDraftToCollection,
+    OpenSavedRequest {
+        collection_name: str,
+        req_id: str,
+    },
+    RemoveSavedRequest {
+        collection_name: str,
+        req_id: str,
+    },
+    SetEnvName(str),
+    SetEnvVarKey(str),
+    SetEnvVarVal(str),
+    AddEnvVar,
+    SelectEnv(str),
+
+    // History
+    SetHistoryQuery(str),
+    RefreshHistory,
+    HistoryLoaded(Vec<bloodyhttp.core.HistoryRecord>),
+    OpenHistoryItem(u64),
+
+    // Socket Lab
     SetWsUrl(str),
     SetWsMessage(str),
-    ToggleWsConnect,
+    ConnectWs,
+    DisconnectWs,
+    ReconnectWs,
     SendWsMessage,
+    WsConnected {
+        session_id: u64,
+    },
+    WsConnectFailed {
+        session_id: u64,
+        error: str,
+    },
+    WsFrameSent {
+        session_id: u64,
+        text: str,
+        timestamp_ns: i64,
+    },
+    WsFrameReceived {
+        session_id: u64,
+        kind: str,
+        payload: str,
+        timestamp_ns: i64,
+    },
+    WsClosed {
+        session_id: u64,
+        code: u16,
+        reason: str,
+    },
+
+    // OpenAPI Import
     SetOpenApiSpec(str),
+    SetOpenApiCollection(str),
+    SetOpenApiServerIdx(str),
     RunOpenApiImport,
 }
 
 pub struct DesktopState {
     pub active_tab: WorkspaceTab,
+    pub studio_sub_tab: StudioSubTab,
+    pub resp_sub_tab: RespSubTab,
+    pub allow_private_ips: bool,
+
+    // HTTP Studio draft & transient inputs
     pub draft: bloodyhttp.core.HttpStudioDraft,
-    pub status_line: str,
+    pub param_key_input: str,
+    pub param_val_input: str,
+    pub header_key_input: str,
+    pub header_val_input: str,
+    pub timeout_input: str,
     pub is_sending: bool,
+    pub active_req_id: u64,
+    pub next_req_id: u64,
+
+    // Response Inspector
+    pub resp_status: u16,
+    pub resp_bytes: u64,
+    pub resp_ttfb_us: u64,
+    pub resp_transfer_us: u64,
+    pub resp_total_us: u64,
+    pub resp_headers: Vec<bloodyhttp.core.KeyValue>,
+    pub resp_body_raw: str,
+    pub resp_body_pretty: str,
+    pub resp_error: Option<str>,
+    pub status_line: str,
+
+    // Workspace & History
+    pub engine: bloodyhttp.engine.AppEngine,
+    pub selected_collection: str,
+    pub new_col_input: str,
+    pub env_name_input: str,
+    pub env_var_key_input: str,
+    pub env_var_val_input: str,
+    pub history_query: str,
+    pub history_records: Vec<bloodyhttp.core.HistoryRecord>,
+
+    // Socket Lab
     pub ws_lab: bloodyhttp.core.WsLabManager,
     pub ws_url_input: str,
     pub ws_msg_input: str,
-    pub headers_text: str,
-    pub body_text: str,
+    pub ws_session_id: u64,
+    pub ws_state_label: str,
+    pub ws_is_open: bool,
+    pub ws_max_payload_bytes: u64,
+
+    // OpenAPI Import
     pub openapi_spec_text: str,
+    pub openapi_col_input: str,
+    pub openapi_server_input: str,
+    pub openapi_report_text: str,
+
+    // Global status & pending side effects
     pub status_banner: str,
+    pub pending_effects: Vec<UiEffect>,
 }
 
+priv const MAX_UI_PREVIEW_BYTES: u64 = 65_536u64
+
 pub fn DesktopState.default() -> DesktopState {
+    DesktopState.with_data_dir("")
+}
+
+pub fn DesktopState.with_data_dir(data_dir: str) -> DesktopState {
+    let policy = bloodyhttp.security.SecurityPolicy.strict()
+    let eng = bloodyhttp.engine.AppEngine.new("BloodyHTTP", data_dir, policy)
     DesktopState {
         active_tab: .Studio,
+        studio_sub_tab: .Params,
+        resp_sub_tab: .Pretty,
+        allow_private_ips: false,
         draft: bloodyhttp.core.HttpStudioDraft.new("req-1", "https://httpbin.org/get"),
-        status_line: "No response yet",
+        param_key_input: "",
+        param_val_input: "",
+        header_key_input: "",
+        header_val_input: "",
+        timeout_input: "30000",
         is_sending: false,
+        active_req_id: 0u64,
+        next_req_id: 1u64,
+        resp_status: 0u16,
+        resp_bytes: 0u64,
+        resp_ttfb_us: 0u64,
+        resp_transfer_us: 0u64,
+        resp_total_us: 0u64,
+        resp_headers: [],
+        resp_body_raw: "",
+        resp_body_pretty: "",
+        resp_error: .None,
+        status_line: "No response yet",
+        engine: eng,
+        selected_collection: "Default",
+        new_col_input: "",
+        env_name_input: "dev",
+        env_var_key_input: "",
+        env_var_val_input: "",
+        history_query: "",
+        history_records: [],
         ws_lab: bloodyhttp.core.WsLabManager.new(),
         ws_url_input: "wss://echo.websocket.events",
         ws_msg_input: "ping",
-        headers_text: "Accept: application/json",
-        body_text: "",
+        ws_session_id: 0u64,
+        ws_state_label: "Disconnected",
+        ws_is_open: false,
+        ws_max_payload_bytes: 1_048_576u64,
         openapi_spec_text: "",
-        status_banner: "Ready",
+        openapi_col_input: "Imported API",
+        openapi_server_input: "0",
+        openapi_report_text: "Paste an OpenAPI 3.x JSON spec and click Import.",
+        status_banner: "Ready (Strict Security Policy)",
+        pending_effects: [],
+    }
+}
+
+priv fn active_policy(s: DesktopState) -> bloodyhttp.security.SecurityPolicy {
+    if s.allow_private_ips {
+        bloodyhttp.security.SecurityPolicy.local_dev()
+    } else {
+        bloodyhttp.security.SecurityPolicy.strict()
     }
 }
 
@@ -65,38 +307,442 @@ priv fn next_http_method(m: bloodyhttp.core.HttpMethod) -> bloodyhttp.core.HttpM
     }
 }
 
+priv fn next_auth_kind(k: bloodyhttp.core.AuthKind) -> bloodyhttp.core.AuthKind {
+    match k {
+        .None => .Bearer,
+        .Bearer => .Basic,
+        .Basic => .ApiKey,
+        .ApiKey => .None,
+    }
+}
+
+priv fn auth_kind_label(k: bloodyhttp.core.AuthKind) -> str {
+    match k {
+        .None => "None",
+        .Bearer => "Bearer Token",
+        .Basic => "Basic Auth",
+        .ApiKey => "API Key",
+    }
+}
+
+priv fn next_body_kind(k: bloodyhttp.core.BodyKind) -> bloodyhttp.core.BodyKind {
+    match k {
+        .None => .Json,
+        .Json => .Text,
+        .Text => .None,
+    }
+}
+
+priv fn body_kind_label(k: bloodyhttp.core.BodyKind) -> str {
+    match k {
+        .None => "None",
+        .Json => "JSON",
+        .Text => "Text",
+    }
+}
+
+priv fn parse_u64_input(raw: str, fallback: u64) -> u64 {
+    let b = std.bytes.of_str(raw.trim())
+    if b.len() == 0u64 {
+        return fallback
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch = b[i]
+        if ch < 48u8 || ch > 57u8 {
+            return fallback
+        }
+        val = val * 10u64 + (ch - 48u8).to_u64()
+        i += 1u64
+    }
+    val
+}
+
+priv fn format_json_text(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed == "" {
+        return .Some("")
+    }
+    let (pretty, ok) = bloodyhttp.core.format_json_pretty(trimmed)
+    if ok {
+        .Some(pretty)
+    } else {
+        .None
+    }
+}
+
+priv fn truncate_preview(raw: str) -> str {
+    if std.bytes.of_str(raw).len() <= MAX_UI_PREVIEW_BYTES {
+        return raw.clone()
+    }
+    let head = raw[0..MAX_UI_PREVIEW_BYTES]
+    "${head}\n\n... [truncated for UI responsiveness; ${std.bytes.of_str(raw).len()} total bytes]"
+}
+
+priv fn load_spec_into_draft(mut draft: bloodyhttp.core.HttpStudioDraft, spec: bloodyhttp.core.RequestSpec) {
+    draft.id = spec.id.clone()
+    draft.name = spec.name.clone()
+    draft.method = spec.method.clone()
+    draft.url = spec.url.clone()
+    draft.params = spec.params.clone()
+    draft.headers = spec.headers.clone()
+    draft.timeout = spec.timeout
+    match spec.auth {
+        .None => {
+            draft.auth_kind = .None
+        }
+        .Bearer(tok) => {
+            draft.auth_kind = .Bearer
+            draft.bearer_token = tok.clone()
+        }
+        .Basic { username, password } => {
+            draft.auth_kind = .Basic
+            draft.basic_user = username.clone()
+            draft.basic_pass = password.clone()
+        }
+        .ApiKey { header, value } => {
+            draft.auth_kind = .ApiKey
+            draft.api_key_header = header.clone()
+            draft.api_key_value = value.clone()
+        }
+    }
+    match spec.body {
+        .None => {
+            draft.body_kind = .None
+            draft.body_text = ""
+        }
+        .Json(j) => {
+            draft.body_kind = .Json
+            draft.body_text = j.clone()
+            draft.content_type = "application/json"
+        }
+        .Text { content_type, body } => {
+            draft.body_kind = .Text
+            draft.content_type = content_type.clone()
+            draft.body_text = body.clone()
+        }
+        .Bytes { content_type, .. } => {
+            draft.body_kind = .Text
+            draft.content_type = content_type.clone()
+            draft.body_text = ""
+        }
+    }
+    draft.dirty = false
+}
+
 pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
     match move msg {
         .SelectTab(tab) => {
             s.active_tab = tab
         }
+        .SelectStudioSubTab(st) => {
+            s.studio_sub_tab = st
+        }
+        .SelectRespSubTab(rt) => {
+            s.resp_sub_tab = rt
+        }
+        .TogglePrivateIps => {
+            s.allow_private_ips = !s.allow_private_ips
+            s.engine.policy = active_policy(s)
+            s.status_banner = if s.allow_private_ips {
+                "Security Policy: Local Dev (Private/Localhost IPs allowed)"
+            } else {
+                "Security Policy: Strict (Private/Localhost IPs blocked)"
+            }
+        }
         .CycleMethod => {
             let next_m = next_http_method(s.draft.method)
-            s.draft.method = next_m
+            s.draft.set_method(next_m)
         }
         .SetUrl(u) => {
-            s.draft.url = u
+            s.draft.set_url(u)
         }
-        .SetHeaders(h) => {
-            s.headers_text = h
+        .SetRequestName(n) => {
+            s.draft.name = n
+            s.draft.dirty = true
+        }
+        .SetParamKey(k) => {
+            s.param_key_input = k
+        }
+        .SetParamVal(v) => {
+            s.param_val_input = v
+        }
+        .AddParam => {
+            let k = s.param_key_input.trim()
+            if k != "" {
+                s.draft.upsert_param(k, s.param_val_input, true)
+                s.param_key_input = ""
+                s.param_val_input = ""
+            }
+        }
+        .ToggleParam(idx) => {
+            s.draft.toggle_param(idx)
+        }
+        .RemoveParam(idx) => {
+            s.draft.remove_param(idx)
+        }
+        .SetHeaderKey(k) => {
+            s.header_key_input = k
+        }
+        .SetHeaderVal(v) => {
+            s.header_val_input = v
+        }
+        .AddHeader => {
+            let k = s.header_key_input.trim()
+            if k != "" {
+                s.draft.upsert_header(k, s.header_val_input, true)
+                s.header_key_input = ""
+                s.header_val_input = ""
+            }
+        }
+        .ToggleHeader(idx) => {
+            s.draft.toggle_header(idx)
+        }
+        .RemoveHeader(idx) => {
+            s.draft.remove_header(idx)
+        }
+        .CycleAuthKind => {
+            s.draft.auth_kind = next_auth_kind(s.draft.auth_kind)
+            s.draft.dirty = true
+        }
+        .SetBearerToken(tok) => {
+            s.draft.bearer_token = tok
+            s.draft.dirty = true
+        }
+        .SetBasicUser(u) => {
+            s.draft.basic_user = u
+            s.draft.dirty = true
+        }
+        .SetBasicPass(p) => {
+            s.draft.basic_pass = p
+            s.draft.dirty = true
+        }
+        .SetApiKeyHeader(h) => {
+            s.draft.api_key_header = h
+            s.draft.dirty = true
+        }
+        .SetApiKeyValue(v) => {
+            s.draft.api_key_value = v
+            s.draft.dirty = true
+        }
+        .CycleBodyKind => {
+            s.draft.body_kind = next_body_kind(s.draft.body_kind)
+            if s.draft.body_kind is .Json {
+                s.draft.content_type = "application/json"
+            } else if s.draft.body_kind is .Text {
+                s.draft.content_type = "text/plain"
+            }
+            s.draft.dirty = true
         }
         .SetBody(b) => {
-            s.body_text = b
-            s.draft.body_text = s.body_text.clone()
+            s.draft.body_text = b
+            s.draft.dirty = true
+        }
+        .FormatJsonBody => {
+            match format_json_text(s.draft.body_text) {
+                .Some(pretty) => {
+                    s.draft.body_text = pretty
+                    s.draft.body_kind = .Json
+                    s.status_banner = "JSON formatted"
+                }
+                .None => {
+                    s.status_banner = "Invalid JSON in request body"
+                }
+            }
+        }
+        .SetTimeoutMs(raw) => {
+            s.timeout_input = raw.clone()
+            let ms = parse_u64_input(raw, 30_000u64)
+            s.draft.timeout.total_ms = ms
+            s.draft.dirty = true
         }
         .SendRequest => {
-            let url_check = bloodyhttp.security.validate_request_url(
+            let policy = active_policy(s)
+            let resolved_url = bloodyhttp.core.substitute_vars(
                 s.draft.url,
-                bloodyhttp.security.SecurityPolicy.strict(),
+                s.engine.workspace.active_variables().view_of(),
             )
+            let url_check = bloodyhttp.security.validate_request_url(resolved_url, policy)
             match url_check {
                 .Some(reason) => {
+                    s.is_sending = false
+                    s.resp_error = .Some(reason.clone())
+                    s.status_line = "Blocked"
                     s.status_banner = "Blocked: ${reason}"
                 }
                 .None => {
+                    let rid = s.next_req_id
+                    s.next_req_id += 1u64
+                    s.active_req_id = rid
                     s.is_sending = true
-                    s.status_banner = "Request queued: ${s.draft.method.to_str()} ${s.draft.url}"
+                    s.resp_error = .None
+                    s.status_line = "Sending..."
+                    s.status_banner = "Sending ${s.draft.method.to_str()} ${resolved_url}"
+                    s.pending_effects.push(.SendHttp {
+                        req_id: rid,
+                        spec: s.draft.to_request_spec(),
+                        policy,
+                    })
                 }
+            }
+        }
+        .CancelRequest => {
+            if s.is_sending {
+                s.pending_effects.push(.CancelHttp { req_id: s.active_req_id })
+                s.status_banner = "Cancelling request..."
+            }
+        }
+        .HttpCompleted {
+            req_id,
+            status,
+            headers,
+            body_text,
+            bytes_received,
+            ttfb_us,
+            transfer_us,
+            total_us,
+        } => {
+            if req_id == s.active_req_id {
+                s.is_sending = false
+                s.resp_status = status
+                s.resp_headers = headers
+                s.resp_bytes = bytes_received
+                s.resp_ttfb_us = ttfb_us
+                s.resp_transfer_us = transfer_us
+                s.resp_total_us = total_us
+                s.resp_error = .None
+                let preview = truncate_preview(body_text)
+                s.resp_body_raw = preview.clone()
+                s.resp_body_pretty = match format_json_text(preview) {
+                    .Some(p) => p,
+                    .None => preview,
+                }
+                s.status_line = "HTTP ${status} | ${bytes_received} B | ${total_us / 1_000u64} ms"
+                s.status_banner = "Completed HTTP ${status} (${bytes_received} bytes)"
+                s.pending_effects.push(.RefreshHistory { query: s.history_query.clone() })
+            }
+        }
+        .HttpCancelled { req_id } => {
+            if req_id == s.active_req_id {
+                s.is_sending = false
+                s.resp_error = .Some("Request cancelled")
+                s.status_line = "Cancelled"
+                s.status_banner = "Request cancelled"
+            }
+        }
+        .HttpFailed { req_id, error } => {
+            if req_id == s.active_req_id {
+                s.is_sending = false
+                s.resp_error = .Some(error.clone())
+                s.status_line = "Error"
+                s.status_banner = "Request failed: ${error}"
+            }
+        }
+        .SetNewColName(n) => {
+            s.new_col_input = n
+        }
+        .CreateCollection => {
+            let name = s.new_col_input.trim()
+            if s.engine.workspace.create_collection(name) {
+                s.selected_collection = name.clone()
+                s.new_col_input = ""
+                s.pending_effects.push(.SaveCollection { collection_name: name.clone() })
+                s.status_banner = "Created collection '${name}'"
+            } else {
+                s.status_banner = "Collection already exists or name is empty"
+            }
+        }
+        .SelectCollection(name) => {
+            s.selected_collection = name.clone()
+            s.status_banner = "Selected collection '${name}'"
+        }
+        .DeleteCollection(name) => {
+            if s.engine.workspace.delete_collection(name) {
+                if s.selected_collection == name {
+                    s.selected_collection = if s.engine.workspace.collections.len() > 0u64 {
+                        s.engine.workspace.collections[0].name.clone()
+                    } else {
+                        "Default"
+                    }
+                }
+                s.status_banner = "Deleted collection '${name}'"
+            }
+        }
+        .SaveDraftToCollection => {
+            let target = if s.selected_collection.trim() == "" { "Default" } else { s.selected_collection.clone() }
+            let _ = s.engine.workspace.create_collection(target)
+            s.engine.workspace.add_request(target, s.draft.to_request_spec())
+            s.draft.dirty = false
+            s.pending_effects.push(.SaveCollection { collection_name: target.clone() })
+            s.status_banner = "Saved '${s.draft.name}' to '${target}'"
+        }
+        .OpenSavedRequest { collection_name, req_id } => {
+            for col in s.engine.workspace.collections {
+                if col.name == collection_name {
+                    for r in col.requests {
+                        if r.id == req_id {
+                            load_spec_into_draft(mut s.draft, r)
+                            s.active_tab = .Studio
+                            s.status_banner = "Opened '${r.name}'"
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        .RemoveSavedRequest { collection_name, req_id } => {
+            if s.engine.workspace.remove_request(collection_name, req_id) {
+                s.pending_effects.push(.SaveCollection { collection_name: collection_name.clone() })
+                s.status_banner = "Removed request from '${collection_name}'"
+            }
+        }
+        .SetEnvName(n) => {
+            s.env_name_input = n
+        }
+        .SetEnvVarKey(k) => {
+            s.env_var_key_input = k
+        }
+        .SetEnvVarVal(v) => {
+            s.env_var_val_input = v
+        }
+        .AddEnvVar => {
+            let env_n = if s.env_name_input.trim() == "" { "dev" } else { s.env_name_input.trim().clone() }
+            let k = s.env_var_key_input.trim()
+            if k != "" {
+                let vars = s.engine.workspace.active_variables()
+                vars.push(bloodyhttp.core.VariableEntry.new(k, s.env_var_val_input, false))
+                s.engine.workspace.upsert_environment(bloodyhttp.persistence.EnvironmentProfile {
+                    name: env_n.clone(),
+                    vars,
+                })
+                let _ = s.engine.workspace.select_environment(env_n.clone())
+                s.env_var_key_input = ""
+                s.env_var_val_input = ""
+                s.status_banner = "Added variable '${k}' to '${env_n}'"
+            }
+        }
+        .SelectEnv(name) => {
+            if s.engine.workspace.select_environment(name) {
+                s.status_banner = "Active environment: ${name}"
+            }
+        }
+        .SetHistoryQuery(q) => {
+            s.history_query = q
+        }
+        .RefreshHistory => {
+            s.pending_effects.push(.RefreshHistory { query: s.history_query.clone() })
+        }
+        .HistoryLoaded(records) => {
+            s.history_records = records
+        }
+        .OpenHistoryItem(idx) => {
+            if idx < s.history_records.len() {
+                let rec = s.history_records[idx]
+                s.draft.method = bloodyhttp.core.HttpMethod.from_str(rec.method)
+                s.draft.url = rec.url.clone()
+                s.active_tab = .Studio
+                s.status_banner = "Loaded ${rec.method} ${rec.url}"
             }
         }
         .SetWsUrl(u) => {
@@ -105,45 +751,155 @@ pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
         .SetWsMessage(m) => {
             s.ws_msg_input = m
         }
-        .ToggleWsConnect => {
-            let ws_check = bloodyhttp.security.validate_ws_url(
-                s.ws_url_input,
-                bloodyhttp.security.SecurityPolicy.strict(),
-            )
+        .ConnectWs => {
+            let policy = active_policy(s)
+            let ws_check = bloodyhttp.security.validate_ws_url(s.ws_url_input, policy)
             match ws_check {
                 .Some(reason) => {
+                    s.ws_is_open = false
+                    s.ws_state_label = "Blocked"
                     s.status_banner = "WS Blocked: ${reason}"
                 }
                 .None => {
+                    s.ws_session_id += 1u64
+                    s.ws_is_open = false
+                    s.ws_state_label = "Connecting..."
                     s.ws_lab.open_tab("ws-1", "Main Socket", s.ws_url_input, 256u64)
-                    s.status_banner = "Socket tab ready: ${s.ws_url_input}"
+                    s.status_banner = "Connecting WebSocket to ${s.ws_url_input}..."
+                    s.pending_effects.push(.ConnectWs {
+                        session_id: s.ws_session_id,
+                        url: s.ws_url_input.clone(),
+                        policy,
+                        max_payload_bytes: s.ws_max_payload_bytes,
+                    })
+                }
+            }
+        }
+        .DisconnectWs => {
+            s.ws_is_open = false
+            s.ws_state_label = "Disconnected"
+            s.pending_effects.push(.DisconnectWs { session_id: s.ws_session_id })
+            s.status_banner = "WebSocket disconnected"
+        }
+        .ReconnectWs => {
+            s.pending_effects.push(.DisconnectWs { session_id: s.ws_session_id })
+            s.ws_session_id += 1u64
+            let policy = active_policy(s)
+            let ws_check = bloodyhttp.security.validate_ws_url(s.ws_url_input, policy)
+            match ws_check {
+                .Some(reason) => {
+                    s.ws_is_open = false
+                    s.ws_state_label = "Blocked"
+                    s.status_banner = "WS Blocked: ${reason}"
+                }
+                .None => {
+                    s.ws_is_open = false
+                    s.ws_state_label = "Reconnecting..."
+                    s.pending_effects.push(.ConnectWs {
+                        session_id: s.ws_session_id,
+                        url: s.ws_url_input.clone(),
+                        policy,
+                        max_payload_bytes: s.ws_max_payload_bytes,
+                    })
                 }
             }
         }
         .SendWsMessage => {
-            if s.ws_lab.tabs.len() > 0u64 {
-                let _ = s.ws_lab.tabs[0].record_frame(.Outbound, "text", s.ws_msg_input, 0i64)
-                s.status_banner = "WS queued: ${s.ws_msg_input}"
+            if !s.ws_is_open {
+                s.status_banner = "Connect WebSocket before sending"
+            } else if std.bytes.of_str(s.ws_msg_input).len() > s.ws_max_payload_bytes {
+                s.status_banner = "WS Blocked: message exceeds max payload (${s.ws_max_payload_bytes} bytes)"
             } else {
-                s.status_banner = "Open a socket tab first"
+                s.pending_effects.push(.SendWs {
+                    session_id: s.ws_session_id,
+                    text: s.ws_msg_input.clone(),
+                    max_payload_bytes: s.ws_max_payload_bytes,
+                })
+                s.status_banner = "Sending WebSocket frame..."
+            }
+        }
+        .WsConnected { session_id } => {
+            if session_id == s.ws_session_id {
+                s.ws_is_open = true
+                s.ws_state_label = "Open"
+                if s.ws_lab.tabs.len() > 0u64 {
+                    s.ws_lab.tabs[0].transition(.Open)
+                    let _ = s.ws_lab.tabs[0].record_frame(.System, "open", "Connected to ${s.ws_url_input}", 0i64)
+                }
+                s.status_banner = "WebSocket connected: ${s.ws_url_input}"
+            }
+        }
+        .WsConnectFailed { session_id, error } => {
+            if session_id == s.ws_session_id {
+                s.ws_is_open = false
+                s.ws_state_label = "Failed"
+                if s.ws_lab.tabs.len() > 0u64 {
+                    s.ws_lab.tabs[0].transition(.Failed(error.clone()))
+                    let _ = s.ws_lab.tabs[0].record_frame(.System, "error", error.clone(), 0i64)
+                }
+                s.status_banner = "WebSocket error: ${error}"
+            }
+        }
+        .WsFrameSent { session_id, text, timestamp_ns } => {
+            if session_id == s.ws_session_id && s.ws_lab.tabs.len() > 0u64 {
+                let _ = s.ws_lab.tabs[0].record_frame(.Outbound, "text", text, timestamp_ns)
+                s.status_banner = "Sent WS frame"
+            }
+        }
+        .WsFrameReceived { session_id, kind, payload, timestamp_ns } => {
+            if session_id == s.ws_session_id && s.ws_lab.tabs.len() > 0u64 {
+                let _ = s.ws_lab.tabs[0].record_frame(.Inbound, kind, payload, timestamp_ns)
+            }
+        }
+        .WsClosed { session_id, code, reason } => {
+            if session_id == s.ws_session_id {
+                s.ws_is_open = false
+                s.ws_state_label = "Closed (${code})"
+                if s.ws_lab.tabs.len() > 0u64 {
+                    s.ws_lab.tabs[0].transition(.Closed { code, reason: reason.clone() })
+                    let _ = s.ws_lab.tabs[0].record_frame(.System, "close", "Closed (${code}): ${reason}", 0i64)
+                }
+                s.status_banner = "WebSocket closed (${code})"
             }
         }
         .SetOpenApiSpec(raw) => {
             s.openapi_spec_text = raw
         }
+        .SetOpenApiCollection(name) => {
+            s.openapi_col_input = name
+        }
+        .SetOpenApiServerIdx(idx) => {
+            s.openapi_server_input = idx
+        }
         .RunOpenApiImport => {
+            let server_idx = parse_u64_input(s.openapi_server_input, 0u64)
             try {
-                let summary = bloodyhttp.core.import_openapi_json(s.openapi_spec_text)?
-                s.status_banner = "Imported ${summary.report.imported_count} requests (${summary.report.unsupported.len()} unsupported)"
+                let summary = s.engine.import_openapi(
+                    s.openapi_col_input,
+                    s.openapi_spec_text,
+                    server_idx,
+                )?
+                let target_col = if s.openapi_col_input.trim() == "" {
+                    summary.title.clone()
+                } else {
+                    s.openapi_col_input.trim().clone()
+                }
+                s.selected_collection = target_col.clone()
+                s.pending_effects.push(.SaveCollection { collection_name: target_col })
+                s.openapi_report_text = "Imported ${summary.report.imported_count} requests | Skipped: ${summary.report.skipped.len()} | Unsupported: ${summary.report.unsupported.len()} | Warnings: ${summary.report.warnings.len()}"
+                s.status_banner = s.openapi_report_text.clone()
             } catch {
                 bloodyhttp.core.ImportError.EmptyInput => {
-                    s.status_banner = "OpenAPI import error: empty input"
+                    s.openapi_report_text = "Error: OpenAPI input is empty"
+                    s.status_banner = s.openapi_report_text.clone()
                 }
                 bloodyhttp.core.ImportError.MissingUrl => {
-                    s.status_banner = "OpenAPI import error: missing URL"
+                    s.openapi_report_text = "Error: OpenAPI spec is missing a valid server URL"
+                    s.status_banner = s.openapi_report_text.clone()
                 }
                 bloodyhttp.core.ImportError.InvalidJson(msg) => {
-                    s.status_banner = "OpenAPI import error: invalid JSON (${msg})"
+                    s.openapi_report_text = "Error: Invalid OpenAPI JSON (${msg})"
+                    s.status_banner = s.openapi_report_text.clone()
                 }
             }
         }
@@ -154,70 +910,532 @@ fn on(mut s: DesktopState, move msg: DesktopMsg, mut _cmds: ui.Cmds<DesktopMsg>)
     reduce_desktop(mut s, move msg)
 }
 
+fn shell_fn(_s: DesktopState, mut sh: ui.app.Shell<ui.app.Main, DesktopMsg>) {
+    sh.window(ui.app.MAIN, "BloodyHTTP", 1280.0, 820.0)
+}
+
 fn msg_set_url(move val: str) -> DesktopMsg { DesktopMsg.SetUrl(move val) }
-fn msg_set_headers(move val: str) -> DesktopMsg { DesktopMsg.SetHeaders(move val) }
+fn msg_set_req_name(move val: str) -> DesktopMsg { DesktopMsg.SetRequestName(move val) }
+fn msg_set_param_key(move val: str) -> DesktopMsg { DesktopMsg.SetParamKey(move val) }
+fn msg_set_param_val(move val: str) -> DesktopMsg { DesktopMsg.SetParamVal(move val) }
+fn msg_set_hdr_key(move val: str) -> DesktopMsg { DesktopMsg.SetHeaderKey(move val) }
+fn msg_set_hdr_val(move val: str) -> DesktopMsg { DesktopMsg.SetHeaderVal(move val) }
+fn msg_set_bearer(move val: str) -> DesktopMsg { DesktopMsg.SetBearerToken(move val) }
+fn msg_set_basic_user(move val: str) -> DesktopMsg { DesktopMsg.SetBasicUser(move val) }
+fn msg_set_basic_pass(move val: str) -> DesktopMsg { DesktopMsg.SetBasicPass(move val) }
+fn msg_set_apikey_hdr(move val: str) -> DesktopMsg { DesktopMsg.SetApiKeyHeader(move val) }
+fn msg_set_apikey_val(move val: str) -> DesktopMsg { DesktopMsg.SetApiKeyValue(move val) }
 fn msg_set_body(move val: str) -> DesktopMsg { DesktopMsg.SetBody(move val) }
+fn msg_set_timeout(move val: str) -> DesktopMsg { DesktopMsg.SetTimeoutMs(move val) }
+fn msg_set_col_name(move val: str) -> DesktopMsg { DesktopMsg.SetNewColName(move val) }
+fn msg_set_env_name(move val: str) -> DesktopMsg { DesktopMsg.SetEnvName(move val) }
+fn msg_set_env_key(move val: str) -> DesktopMsg { DesktopMsg.SetEnvVarKey(move val) }
+fn msg_set_env_val(move val: str) -> DesktopMsg { DesktopMsg.SetEnvVarVal(move val) }
+fn msg_set_hist_q(move val: str) -> DesktopMsg { DesktopMsg.SetHistoryQuery(move val) }
 fn msg_set_ws_url(move val: str) -> DesktopMsg { DesktopMsg.SetWsUrl(move val) }
 fn msg_set_ws_msg(move val: str) -> DesktopMsg { DesktopMsg.SetWsMessage(move val) }
 fn msg_set_oa(move val: str) -> DesktopMsg { DesktopMsg.SetOpenApiSpec(move val) }
+fn msg_set_oa_col(move val: str) -> DesktopMsg { DesktopMsg.SetOpenApiCollection(move val) }
+fn msg_set_oa_srv(move val: str) -> DesktopMsg { DesktopMsg.SetOpenApiServerIdx(move val) }
 
 fn draw_studio(s: DesktopState, mut v: ui.View<DesktopMsg>) {
-    let lbl_st = v.style(ui.Style {})
+    let muted_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.61, g: 0.64, b: 0.69, a: 1.0 }) })
+    let text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.95, g: 0.96, b: 0.96, a: 1.0 }) })
+    let err_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.97, g: 0.44, b: 0.44, a: 1.0 }) })
+    let ok_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.20, g: 0.83, b: 0.60, a: 1.0 }) })
+
     v.col("studio_col", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("req_meta", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("req_name", "Request Name", s.draft.name, ui.FieldSpec {}, msg_set_req_name)
+            v.button("save_req_btn", "Save to '${s.selected_collection}'", DesktopMsg.SaveDraftToCollection)
+        }
         v.row("req_bar", ui.Box { gap: 8.0 }) { mut v =>
             v.button("method_btn", s.draft.method.to_str(), DesktopMsg.CycleMethod)
-            v.field("url_field", "Request URL", s.draft.url, ui.FieldSpec {}, msg_set_url)
-            v.button("send_btn", "Send", DesktopMsg.SendRequest)
+            v.field("url_field", "https://api.example.com/v1/resource", s.draft.url, ui.FieldSpec {}, msg_set_url)
+            if s.is_sending {
+                v.button("cancel_btn", "Cancel", DesktopMsg.CancelRequest)
+            } else {
+                v.button("send_btn", "Send", DesktopMsg.SendRequest)
+            }
         }
-        v.text("hdr_lbl", "Headers", lbl_st)
-        v.field("hdr_field", "Headers", s.headers_text, ui.FieldSpec {}, msg_set_headers)
-        v.text("body_lbl", "Body", lbl_st)
-        v.field("body_field", "Request Body", s.body_text, ui.FieldSpec {}, msg_set_body)
-        v.text("resp_lbl", "Response: ${s.status_line}", lbl_st)
+        v.row("req_sub_tabs", ui.Box { gap: 6.0 }) { mut v =>
+            v.button("sub_params", "Params (${s.draft.params.len()})", DesktopMsg.SelectStudioSubTab(.Params))
+            v.button("sub_headers", "Headers (${s.draft.headers.len()})", DesktopMsg.SelectStudioSubTab(.Headers))
+            v.button("sub_auth", "Auth (${auth_kind_label(s.draft.auth_kind)})", DesktopMsg.SelectStudioSubTab(.Auth))
+            v.button("sub_body", "Body (${body_kind_label(s.draft.body_kind)})", DesktopMsg.SelectStudioSubTab(.Body))
+            v.button("sub_settings", "Settings", DesktopMsg.SelectStudioSubTab(.Settings))
+        }
+        match s.studio_sub_tab {
+            .Params => {
+                v.row("param_add", ui.Box { gap: 6.0 }) { mut v =>
+                    v.field("p_k", "Key", s.param_key_input, ui.FieldSpec {}, msg_set_param_key)
+                    v.field("p_v", "Value", s.param_val_input, ui.FieldSpec {}, msg_set_param_val)
+                    v.button("p_add_btn", "Add Param", DesktopMsg.AddParam)
+                }
+                let idx: u64 = 0u64
+                for p in s.draft.params {
+                    let state_tag = if p.enabled { "ON" } else { "OFF" }
+                    v.row("p_row_${idx}", ui.Box { gap: 6.0 }) { mut v =>
+                        v.button("p_tog_${idx}", state_tag, DesktopMsg.ToggleParam(idx))
+                        v.text("p_txt_${idx}", "${p.key} = ${p.value}", text_st)
+                        v.button("p_del_${idx}", "Remove", DesktopMsg.RemoveParam(idx))
+                    }
+                    idx += 1u64
+                }
+            }
+            .Headers => {
+                v.row("hdr_add", ui.Box { gap: 6.0 }) { mut v =>
+                    v.field("h_k", "Header", s.header_key_input, ui.FieldSpec {}, msg_set_hdr_key)
+                    v.field("h_v", "Value", s.header_val_input, ui.FieldSpec {}, msg_set_hdr_val)
+                    v.button("h_add_btn", "Add Header", DesktopMsg.AddHeader)
+                }
+                let idx: u64 = 0u64
+                for h in s.draft.headers {
+                    let state_tag = if h.enabled { "ON" } else { "OFF" }
+                    let safe_v = bloodyhttp.security.redact_header_value(h.key, h.value)
+                    v.row("h_row_${idx}", ui.Box { gap: 6.0 }) { mut v =>
+                        v.button("h_tog_${idx}", state_tag, DesktopMsg.ToggleHeader(idx))
+                        v.text("h_txt_${idx}", "${h.key}: ${safe_v}", text_st)
+                        v.button("h_del_${idx}", "Remove", DesktopMsg.RemoveHeader(idx))
+                    }
+                    idx += 1u64
+                }
+            }
+            .Auth => {
+                v.row("auth_kind_row", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("auth_cycle", "Auth: ${auth_kind_label(s.draft.auth_kind)}", DesktopMsg.CycleAuthKind)
+                    v.text("auth_note", "Secrets are session-only and never exported in plaintext.", muted_st)
+                }
+                match s.draft.auth_kind {
+                    .None => { v.text("auth_none", "No authentication attached.", muted_st) }
+                    .Bearer => {
+                        v.field("auth_bearer", "Bearer Token", s.draft.bearer_token, ui.FieldSpec {}, msg_set_bearer)
+                    }
+                    .Basic => {
+                        v.row("auth_basic", ui.Box { gap: 6.0 }) { mut v =>
+                            v.field("auth_bu", "Username", s.draft.basic_user, ui.FieldSpec {}, msg_set_basic_user)
+                            v.field("auth_bp", "Password", s.draft.basic_pass, ui.FieldSpec {}, msg_set_basic_pass)
+                        }
+                    }
+                    .ApiKey => {
+                        v.row("auth_apikey", ui.Box { gap: 6.0 }) { mut v =>
+                            v.field("auth_akh", "Header Name", s.draft.api_key_header, ui.FieldSpec {}, msg_set_apikey_hdr)
+                            v.field("auth_akv", "API Key Value", s.draft.api_key_value, ui.FieldSpec {}, msg_set_apikey_val)
+                        }
+                    }
+                }
+            }
+            .Body => {
+                v.row("body_bar", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("body_cycle", "Body: ${body_kind_label(s.draft.body_kind)}", DesktopMsg.CycleBodyKind)
+                    v.button("body_fmt", "Format JSON", DesktopMsg.FormatJsonBody)
+                }
+                v.field("body_field", "Request Body", s.draft.body_text, ui.FieldSpec {}, msg_set_body)
+            }
+            .Settings => {
+                v.row("set_row", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("to_lbl", "Total Timeout (ms):", text_st)
+                    v.field("to_field", "30000", s.timeout_input, ui.FieldSpec {}, msg_set_timeout)
+                    let pol_lbl = if s.allow_private_ips { "Private IPs: ALLOWED (Local Dev)" } else { "Private IPs: BLOCKED (Strict)" }
+                    v.button("pol_btn", pol_lbl, DesktopMsg.TogglePrivateIps)
+                }
+            }
+        }
+
+        v.row("resp_hdr_bar", ui.Box { gap: 8.0 }) { mut v =>
+            let st_style = if s.resp_error is .Some(_) { err_st } else if s.resp_status >= 200u16 && s.resp_status < 400u16 { ok_st } else { text_st }
+            v.text("resp_status_txt", "Response: ${s.status_line}", st_style)
+            v.button("r_pretty", "Pretty", DesktopMsg.SelectRespSubTab(.Pretty))
+            v.button("r_raw", "Raw", DesktopMsg.SelectRespSubTab(.Raw))
+            v.button("r_hdrs", "Headers (${s.resp_headers.len()})", DesktopMsg.SelectRespSubTab(.Headers))
+            v.button("r_sum", "Timing", DesktopMsg.SelectRespSubTab(.Summary))
+        }
+
+        match s.resp_error {
+            .Some(err) => {
+                v.text("resp_err_box", "Error: ${err}", err_st)
+            }
+            .None => {
+                match s.resp_sub_tab {
+                    .Pretty => {
+                        let txt = if s.resp_body_pretty == "" { "(empty response body)" } else { s.resp_body_pretty }
+                        v.text("resp_pretty_txt", txt, text_st)
+                    }
+                    .Raw => {
+                        let txt = if s.resp_body_raw == "" { "(empty response body)" } else { s.resp_body_raw }
+                        v.text("resp_raw_txt", txt, text_st)
+                    }
+                    .Headers => {
+                        if s.resp_headers.len() == 0u64 {
+                            v.text("resp_no_hdrs", "No response headers", muted_st)
+                        } else {
+                            let hi: u64 = 0u64
+                            for h in s.resp_headers {
+                                let safe_v = bloodyhttp.security.redact_header_value(h.key, h.value)
+                                v.text("rh_${hi}", "${h.key}: ${safe_v}", text_st)
+                                hi += 1u64
+                            }
+                        }
+                    }
+                    .Summary => {
+                        v.text("resp_timing", "Status: ${s.resp_status} | Size: ${s.resp_bytes} B | TTFB: ${s.resp_ttfb_us} us | Transfer: ${s.resp_transfer_us} us | Total: ${s.resp_total_us} us", text_st)
+                    }
+                }
+            }
+        }
     }
 }
 
 fn draw_socket_lab(s: DesktopState, mut v: ui.View<DesktopMsg>) {
-    let lbl_st = v.style(ui.Style {})
+    let text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.95, g: 0.96, b: 0.96, a: 1.0 }) })
+    let muted_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.61, g: 0.64, b: 0.69, a: 1.0 }) })
+    let state_st = if s.ws_is_open {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.20, g: 0.83, b: 0.60, a: 1.0 }) })
+    } else {
+        muted_st
+    }
     v.col("ws_col", ui.Box { gap: 10.0 }) { mut v =>
         v.row("ws_bar", ui.Box { gap: 8.0 }) { mut v =>
-            v.field("ws_url", "WebSocket URL", s.ws_url_input, ui.FieldSpec {}, msg_set_ws_url)
-            v.button("ws_conn", "Connect", DesktopMsg.ToggleWsConnect)
+            v.field("ws_url", "wss://echo.websocket.events", s.ws_url_input, ui.FieldSpec {}, msg_set_ws_url)
+            if s.ws_is_open {
+                v.button("ws_disc", "Disconnect", DesktopMsg.DisconnectWs)
+                v.button("ws_reconn", "Reconnect", DesktopMsg.ReconnectWs)
+            } else {
+                v.button("ws_conn", "Connect", DesktopMsg.ConnectWs)
+            }
         }
+        v.text("ws_state_txt", "State: ${s.ws_state_label}", state_st)
         v.row("ws_send_bar", ui.Box { gap: 8.0 }) { mut v =>
-            v.field("ws_msg", "Message", s.ws_msg_input, ui.FieldSpec {}, msg_set_ws_msg)
+            v.field("ws_msg", "Message payload", s.ws_msg_input, ui.FieldSpec {}, msg_set_ws_msg)
             v.button("ws_send", "Send Frame", DesktopMsg.SendWsMessage)
         }
-        v.text("ws_tabs_count", "Active tabs: ${s.ws_lab.tabs.len()}", lbl_st)
+        if s.ws_lab.tabs.len() > 0u64 {
+            let tab = s.ws_lab.tabs[0]
+            let fi: u64 = 0u64
+            for entry in tab.timeline {
+                let dir_lbl = match entry.direction {
+                    .Outbound => "OUT",
+                    .Inbound => "IN",
+                    .System => "SYS",
+                }
+                v.text("ws_f_${fi}", "#${entry.seq} [${dir_lbl}] (${entry.kind}) ${entry.payload}", text_st)
+                fi += 1u64
+            }
+        } else {
+            v.text("ws_empty", "No WebSocket frames yet. Connect to a ws:// or wss:// endpoint.", muted_st)
+        }
     }
 }
 
 fn draw_openapi(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.95, g: 0.96, b: 0.96, a: 1.0 }) })
     v.col("oa_col", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("oa_opts", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("oa_col_name", "Target Collection", s.openapi_col_input, ui.FieldSpec {}, msg_set_oa_col)
+            v.field("oa_srv_idx", "Server Index (0)", s.openapi_server_input, ui.FieldSpec {}, msg_set_oa_srv)
+            v.button("oa_import", "Import OpenAPI JSON", DesktopMsg.RunOpenApiImport)
+        }
         v.field("oa_spec", "OpenAPI 3.x JSON", s.openapi_spec_text, ui.FieldSpec {}, msg_set_oa)
-        v.button("oa_import", "Import OpenAPI JSON", DesktopMsg.RunOpenApiImport)
+        v.text("oa_rep", s.openapi_report_text, text_st)
     }
 }
 
-fn draw(s: DesktopState, mut v: ui.View<DesktopMsg>) {
-    let status_st = v.style(ui.Style {})
+fn draw_collections(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.95, g: 0.96, b: 0.96, a: 1.0 }) })
+    let muted_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.61, g: 0.64, b: 0.69, a: 1.0 }) })
+    v.col("cols_view", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("col_create_bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("new_col", "New Collection Name", s.new_col_input, ui.FieldSpec {}, msg_set_col_name)
+            v.button("add_col_btn", "Create Collection", DesktopMsg.CreateCollection)
+        }
+        v.row("env_bar", ui.Box { gap: 6.0 }) { mut v =>
+            v.field("env_n", "Env", s.env_name_input, ui.FieldSpec {}, msg_set_env_name)
+            v.field("env_k", "Var Key", s.env_var_key_input, ui.FieldSpec {}, msg_set_env_key)
+            v.field("env_v", "Var Value", s.env_var_val_input, ui.FieldSpec {}, msg_set_env_val)
+            v.button("add_env_btn", "Add Env Var", DesktopMsg.AddEnvVar)
+        }
+        if s.engine.workspace.collections.len() == 0u64 {
+            v.text("no_cols", "No collections yet. Save a request or import an OpenAPI spec.", muted_st)
+        } else {
+            let ci: u64 = 0u64
+            for col in s.engine.workspace.collections {
+                v.row("col_hdr_${ci}", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("col_sel_${ci}", "Collection: ${col.name} (${col.requests.len()})", DesktopMsg.SelectCollection(col.name.clone()))
+                    v.button("col_del_${ci}", "Delete", DesktopMsg.DeleteCollection(col.name.clone()))
+                }
+                let ri: u64 = 0u64
+                for req in col.requests {
+                    v.row("col_req_${ci}_${ri}", ui.Box { gap: 6.0 }) { mut v =>
+                        v.text("cr_lbl_${ci}_${ri}", "[${req.method.to_str()}] ${req.name} — ${req.url}", text_st)
+                        v.button("cr_open_${ci}_${ri}", "Open", DesktopMsg.OpenSavedRequest { collection_name: col.name.clone(), req_id: req.id.clone() })
+                        v.button("cr_del_${ci}_${ri}", "Remove", DesktopMsg.RemoveSavedRequest { collection_name: col.name.clone(), req_id: req.id.clone() })
+                    }
+                    ri += 1u64
+                }
+                ci += 1u64
+            }
+        }
+    }
+}
+
+fn draw_history(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.95, g: 0.96, b: 0.96, a: 1.0 }) })
+    let muted_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.61, g: 0.64, b: 0.69, a: 1.0 }) })
+    v.col("hist_view", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("hist_bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("hist_q", "Search URL...", s.history_query, ui.FieldSpec {}, msg_set_hist_q)
+            v.button("hist_ref", "Search / Refresh", DesktopMsg.RefreshHistory)
+        }
+        if s.history_records.len() == 0u64 {
+            v.text("hist_empty", "No history records found.", muted_st)
+        } else {
+            let hi: u64 = 0u64
+            for rec in s.history_records {
+                v.row("hist_row_${hi}", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("hr_txt_${hi}", "[${rec.method}] ${rec.status} | ${rec.url} (${rec.elapsed_ms} ms)", text_st)
+                    v.button("hr_open_${hi}", "Load", DesktopMsg.OpenHistoryItem(hi))
+                }
+                hi += 1u64
+            }
+        }
+    }
+}
+
+fn draw(_wid: ui.app.Main, s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let status_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.61, g: 0.64, b: 0.69, a: 1.0 }) })
     v.col("root", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
             v.button("tab_studio", "HTTP Studio", DesktopMsg.SelectTab(.Studio))
             v.button("tab_ws", "Socket Lab", DesktopMsg.SelectTab(.SocketLab))
             v.button("tab_oa", "OpenAPI Import", DesktopMsg.SelectTab(.OpenApi))
+            v.button("tab_cols", "Collections", DesktopMsg.SelectTab(.Collections))
+            v.button("tab_hist", "History", DesktopMsg.SelectTab(.History))
+            let pol_tag = if s.allow_private_ips { "Policy: Local Dev" } else { "Policy: Strict" }
+            v.button("nav_pol", pol_tag, DesktopMsg.TogglePrivateIps)
         }
         match s.active_tab {
             .Studio => draw_studio(s, mut v),
             .SocketLab => draw_socket_lab(s, mut v),
             .OpenApi => draw_openapi(s, mut v),
+            .Collections => draw_collections(s, mut v),
+            .History => draw_history(s, mut v),
         }
         v.text("status_bar", s.status_banner, status_st)
     }
 }
 
+priv fn resolve_state_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.state_dir() {
+        .Some(base) => "${base}/bloodyhttp",
+        .None => "/tmp/bloodyhttp-state",
+    }
+}
+
+priv fn close_ws_slot(move slot: Option<(u64, bloodyhttp.transport.WsLiveConn)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move slot {
+        .Some((_, conn)) => conn.close(300u64),
+        .None => {},
+    }
+}
+
 pub fn main() -> u8 {
-    provide { ui.WindowHost } {
-        ui.app.run("BloodyHTTP", 1200.0, 780.0, DesktopState.default(), draw, on)
+    let reactor_cfg = http.ClientReactorConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(reactor_cfg), ui.WindowHost } {
+        let data_dir = resolve_state_dir()
+        let state = DesktopState.with_data_dir(data_dir)
+        state.history_records = state.engine.load_history_recent(25u64)
+
+        let r = ui.app.Runner.open<ui.app.Main, DesktopMsg>()
+        defer r.close()
+
+        let ws_conn: Option<(u64, bloodyhttp.transport.WsLiveConn)> = .None
+        defer close_ws_slot(move ws_conn)
+
+        while ui.app.Runner.next(mut r, mut state, shell_fn, draw, on) {
+            let effects: Vec<UiEffect> = []
+            for ef in move state.pending_effects {
+                effects.push(move ef)
+            }
+            state.pending_effects = []
+
+            for ef in move effects {
+                match move ef {
+                    .SendHttp { req_id, spec, policy } => {
+                        let src = std.tasks.CancelSource.new()
+                        state.engine.policy = policy
+                        let outcome = state.engine.execute_http(move spec, src.token(), 0i64)
+                        std.tasks.CancelSource.close(move src)
+                        match outcome {
+                            .Completed { summary, timing, .. } => {
+                                let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str()
+                                    ?? "<binary ${summary.bytes_received} bytes>"
+                                let _ = r.send(
+                                    mut state,
+                                    ui.app.MAIN,
+                                    DesktopMsg.HttpCompleted {
+                                        req_id,
+                                        status: summary.status,
+                                        headers: summary.headers,
+                                        body_text,
+                                        bytes_received: summary.bytes_received,
+                                        ttfb_us: timing.ttfb.duration_us,
+                                        transfer_us: timing.transfer.duration_us,
+                                        total_us: timing.total.duration_us,
+                                    },
+                                    on,
+                                )
+                            }
+                            .Cancelled(_) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HttpCancelled { req_id }, on)
+                            }
+                            .Failed(ev) => {
+                                let err = match ev {
+                                    .RequestFailed { error, .. } => error,
+                                    _ => "request failed",
+                                }
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HttpFailed { req_id, error: err }, on)
+                            }
+                        }
+                    }
+                    .CancelHttp { .. } => {}
+                    .ConnectWs { session_id, url, policy, max_payload_bytes } => {
+                        close_ws_slot(move ws_conn)
+                        ws_conn = try {
+                            let conn = bloodyhttp.transport.WsLiveConn.connect(url, policy, max_payload_bytes)?
+                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnected { session_id }, on)
+                            r.set_idle_wait_ms(16u64)
+                            .Some((session_id, move conn))
+                        } catch {
+                            bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
+                                .None
+                            }
+                            bloodyhttp.transport.TransportError.Http(err) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
+                                .None
+                            }
+                            _ => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: "WebSocket connection failed" }, on)
+                                .None
+                            }
+                        }
+                    }
+                    .SendWs { session_id, text, max_payload_bytes } => {
+                        ws_conn = match move ws_conn {
+                            .None => .None,
+                            .Some((cur_sid, conn)) => {
+                                if cur_sid == session_id {
+                                    try {
+                                        conn.send_text(text.clone(), max_payload_bytes, 5_000u64)?
+                                        let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameSent { session_id, text, timestamp_ns: 0i64 }, on)
+                                    } catch {
+                                        bloodyhttp.transport.TransportError.SecurityBlocked(err) => {
+                                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
+                                        }
+                                        bloodyhttp.transport.TransportError.Http(err) => {
+                                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed { session_id, error: err }, on)
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                .Some((cur_sid, move conn))
+                            }
+                        }
+                    }
+                    .DisconnectWs { .. } => {
+                        close_ws_slot(move ws_conn)
+                        ws_conn = .None
+                    }
+                    .SaveCollection { collection_name } => {
+                        let _ = state.engine.save_collection(collection_name)
+                    }
+                    .RefreshHistory { query } => {
+                        let recs = if query.trim() == "" {
+                            state.engine.load_history_recent(25u64)
+                        } else {
+                            state.engine.search_history(query, 25u64)
+                        }
+                        let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.HistoryLoaded(recs), on)
+                    }
+                }
+            }
+
+            ws_conn = match move ws_conn {
+                .None => .None,
+                .Some((sid, conn)) => {
+                    let keep_open = true
+                    try {
+                        let ev = conn.poll_event(1u64)?
+                        match ev {
+                            .None => {}
+                            .Text(txt) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
+                                    session_id: sid,
+                                    kind: "text",
+                                    payload: txt,
+                                    timestamp_ns: 0i64,
+                                }, on)
+                            }
+                            .Binary(n) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
+                                    session_id: sid,
+                                    kind: "binary",
+                                    payload: "<${n} bytes>",
+                                    timestamp_ns: 0i64,
+                                }, on)
+                            }
+                            .Ping(n) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
+                                    session_id: sid,
+                                    kind: "ping",
+                                    payload: "<${n} bytes>",
+                                    timestamp_ns: 0i64,
+                                }, on)
+                            }
+                            .Pong(n) => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsFrameReceived {
+                                    session_id: sid,
+                                    kind: "pong",
+                                    payload: "<${n} bytes>",
+                                    timestamp_ns: 0i64,
+                                }, on)
+                            }
+                            .Closed { code, reason } => {
+                                let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsClosed {
+                                    session_id: sid,
+                                    code,
+                                    reason,
+                                }, on)
+                                keep_open = false
+                            }
+                        }
+                    } catch {
+                        bloodyhttp.transport.TransportError.Http(err) => {
+                            let _ = r.send(mut state, ui.app.MAIN, DesktopMsg.WsConnectFailed {
+                                session_id: sid,
+                                error: err,
+                            }, on)
+                            keep_open = false
+                        }
+                        _ => {}
+                    }
+                    if keep_open {
+                        .Some((sid, move conn))
+                    } else {
+                        conn.close(100u64)
+                        .None
+                    }
+                }
+            }
+
+            if ws_conn is .None {
+                r.set_idle_wait_ms(2000u64)
+            }
+        }
+
+        0u8
     }
 }

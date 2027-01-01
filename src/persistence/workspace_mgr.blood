@@ -63,6 +63,78 @@ pub fn WorkspaceManager.upsert_collection(mut mgr: WorkspaceManager, move col: C
     mgr.collections.push(move col)
 }
 
+pub fn WorkspaceManager.create_collection(mut mgr: WorkspaceManager, name: str) -> bool {
+    let trimmed = name.trim()
+    if trimmed == "" {
+        return false
+    }
+    for col in mgr.collections {
+        if col.name == trimmed {
+            return false
+        }
+    }
+    mgr.collections.push(CollectionSpec {
+        name: trimmed.clone(),
+        requests: [],
+    })
+    true
+}
+
+pub fn WorkspaceManager.rename_collection(mut mgr: WorkspaceManager, old_name: str, new_name: str) -> bool {
+    let trimmed = new_name.trim()
+    if trimmed == "" {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < mgr.collections.len() {
+        if mgr.collections[i].name == old_name {
+            mgr.collections[i].name = trimmed.clone()
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn WorkspaceManager.delete_collection(mut mgr: WorkspaceManager, name: str) -> bool {
+    let i: u64 = 0u64
+    while i < mgr.collections.len() {
+        if mgr.collections[i].name == name {
+            try {
+                let _ = mgr.collections.remove(i)?
+                return true
+            } catch {
+                std.NotFound { .. } => return false,
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn WorkspaceManager.remove_request(mut mgr: WorkspaceManager, collection_name: str, req_id: str) -> bool {
+    let i: u64 = 0u64
+    while i < mgr.collections.len() {
+        if mgr.collections[i].name == collection_name {
+            let j: u64 = 0u64
+            while j < mgr.collections[i].requests.len() {
+                if mgr.collections[i].requests[j].id == req_id {
+                    try {
+                        let _ = mgr.collections[i].requests.remove(j)?
+                        return true
+                    } catch {
+                        std.NotFound { .. } => return false,
+                    }
+                }
+                j += 1u64
+            }
+            return false
+        }
+        i += 1u64
+    }
+    false
+}
+
 pub fn WorkspaceManager.add_request(
     mut mgr: WorkspaceManager,
     collection_name: str,
@@ -71,6 +143,14 @@ pub fn WorkspaceManager.add_request(
     let i: u64 = 0u64
     while i < mgr.collections.len() {
         if mgr.collections[i].name == collection_name {
+            let j: u64 = 0u64
+            while j < mgr.collections[i].requests.len() {
+                if mgr.collections[i].requests[j].id == req.id {
+                    mgr.collections[i].requests[j] = move req
+                    return
+                }
+                j += 1u64
+            }
             mgr.collections[i].requests.push(move req)
             return
         }
@@ -84,7 +164,35 @@ pub fn WorkspaceManager.add_request(
     })
 }
 
-/// Serializes a CollectionSpec to Git-friendly TOML string.
+priv fn push_kv_array_toml(mut out: std.bytes.Bytes, field_name: str, items: [bloodyhttp.core.KeyValue], redact_secrets: bool) {
+    out.push_str("\n")
+    out.push_str(field_name)
+    out.push_str(" = [")
+    let i: u64 = 0u64
+    while i < items.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        let item = items[i]
+        let safe_val = if redact_secrets && bloodyhttp.security.is_sensitive_header(item.key) {
+            ""
+        } else {
+            item.value
+        }
+        out.push_str("{ key = ")
+        out.push_str(toml.format_toml_string(item.key))
+        out.push_str(", value = ")
+        out.push_str(toml.format_toml_string(safe_val))
+        out.push_str(", enabled = ")
+        out.push_str(if item.enabled { "true" } else { "false" })
+        out.push_str(" }")
+        i += 1u64
+    }
+    out.push_str("]")
+}
+
+/// Serializes a CollectionSpec to Git-friendly TOML string, preserving all request details
+/// while stripping secret credential values so exports never leak tokens/passwords.
 pub fn export_collection_toml_str(col: CollectionSpec) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("# BloodyHTTP Collection\n[collection]\nname = ")
@@ -98,13 +206,84 @@ pub fn export_collection_toml_str(col: CollectionSpec) -> str {
         out.push_str("\nmethod = ")
         out.push_str(toml.format_toml_string(req.method.to_str()))
         out.push_str("\nurl = ")
-        out.push_str(toml.format_toml_string(req.url))
+        out.push_str(toml.format_toml_string(bloodyhttp.security.redact_url_userinfo(req.url)))
+
+        push_kv_array_toml(mut out, "params", req.params.view_of(), false)
+        push_kv_array_toml(mut out, "headers", req.headers.view_of(), true)
+
+        match req.auth {
+            .None => {
+                out.push_str("\nauth_kind = \"none\"")
+            }
+            .Bearer(_) => {
+                out.push_str("\nauth_kind = \"bearer\"")
+            }
+            .Basic { username, .. } => {
+                out.push_str("\nauth_kind = \"basic\"\nauth_user = ")
+                out.push_str(toml.format_toml_string(username))
+            }
+            .ApiKey { header, .. } => {
+                out.push_str("\nauth_kind = \"apikey\"\nauth_header = ")
+                out.push_str(toml.format_toml_string(header))
+            }
+        }
+
+        match req.body {
+            .None => {
+                out.push_str("\nbody_kind = \"none\"")
+            }
+            .Json(json) => {
+                out.push_str("\nbody_kind = \"json\"\nbody_content_type = \"application/json\"\nbody_text = ")
+                out.push_str(toml.format_toml_string(json))
+            }
+            .Text { content_type, body } => {
+                out.push_str("\nbody_kind = \"text\"\nbody_content_type = ")
+                out.push_str(toml.format_toml_string(content_type))
+                out.push_str("\nbody_text = ")
+                out.push_str(toml.format_toml_string(body))
+            }
+            .Bytes { content_type, .. } => {
+                out.push_str("\nbody_kind = \"text\"\nbody_content_type = ")
+                out.push_str(toml.format_toml_string(content_type))
+                out.push_str("\nbody_text = \"\"")
+            }
+        }
+
+        out.push_str("\ntimeout_connect_ms = ")
+        out.push_str("${req.timeout.connect_ms}")
+        out.push_str("\ntimeout_headers_ms = ")
+        out.push_str("${req.timeout.headers_ms}")
+        out.push_str("\ntimeout_idle_ms = ")
+        out.push_str("${req.timeout.idle_ms}")
+        out.push_str("\ntimeout_total_ms = ")
+        out.push_str("${req.timeout.total_ms}")
         out.push_str("\n")
     }
     out.view_of().to_str() ?? ""
 }
 
-/// Parses a CollectionSpec from a TOML string.
+priv fn parse_kv_array(item: toml.Value, field_name: str) -> Vec<bloodyhttp.core.KeyValue> {
+    let out: Vec<bloodyhttp.core.KeyValue> = []
+    match item.get(field_name) {
+        .Some(.Array { items }) => {
+            for kv in items {
+                let k = kv.get_str("key") ?? ""
+                let v = kv.get_str("value") ?? ""
+                let en = match kv.get("enabled") {
+                    .Some(.Bool { v: b }) => b,
+                    _ => true,
+                }
+                if k != "" {
+                    out.push(bloodyhttp.core.KeyValue { key: k, value: v, enabled: en })
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Parses a CollectionSpec from a TOML string, restoring params, headers, auth kind, body, and timeouts.
 pub fn import_collection_toml_str(raw: str) -> CollectionSpec fails { toml.Error } {
     let doc_name = toml.parse_bytes(std.bytes.of_str(raw))?
     let name = match toml.Value.query(move doc_name, "collection.name")? {
@@ -121,11 +300,65 @@ pub fn import_collection_toml_str(raw: str) -> CollectionSpec fails { toml.Error
                 let method_str = item.get_str("method") ?? "GET"
                 let url = item.get_str("url") ?? ""
                 if id != "" && url != "" {
-                    let base = bloodyhttp.core.RequestSpec.get(id, url)
+                    let params = parse_kv_array(item, "params")
+                    let headers = parse_kv_array(item, "headers")
+                    let auth_kind = item.get_str("auth_kind") ?? "none"
+                    let auth = if auth_kind == "bearer" {
+                        bloodyhttp.core.AuthSpec.Bearer("")
+                    } else if auth_kind == "basic" {
+                        let u = item.get_str("auth_user") ?? ""
+                        bloodyhttp.core.AuthSpec.Basic { username: u, password: "" }
+                    } else if auth_kind == "apikey" {
+                        let h = item.get_str("auth_header") ?? "X-API-Key"
+                        bloodyhttp.core.AuthSpec.ApiKey { header: h, value: "" }
+                    } else {
+                        bloodyhttp.core.AuthSpec.None
+                    }
+
+                    let body_kind = item.get_str("body_kind") ?? "none"
+                    let body_text = item.get_str("body_text") ?? ""
+                    let body_ct = item.get_str("body_content_type") ?? "text/plain"
+                    let body = if body_kind == "json" {
+                        bloodyhttp.core.BodySpec.Json(body_text)
+                    } else if body_kind == "text" {
+                        bloodyhttp.core.BodySpec.Text { content_type: body_ct, body: body_text }
+                    } else {
+                        bloodyhttp.core.BodySpec.None
+                    }
+
+                    let def_t = bloodyhttp.core.TimeoutSpec.default()
+                    let connect_ms = match item.get("timeout_connect_ms") {
+                        .Some(.Int { v }) => if v > 0i64 { v.to_u64() } else { def_t.connect_ms },
+                        _ => def_t.connect_ms,
+                    }
+                    let headers_ms = match item.get("timeout_headers_ms") {
+                        .Some(.Int { v }) => if v > 0i64 { v.to_u64() } else { def_t.headers_ms },
+                        _ => def_t.headers_ms,
+                    }
+                    let idle_ms = match item.get("timeout_idle_ms") {
+                        .Some(.Int { v }) => if v > 0i64 { v.to_u64() } else { def_t.idle_ms },
+                        _ => def_t.idle_ms,
+                    }
+                    let total_ms = match item.get("timeout_total_ms") {
+                        .Some(.Int { v }) => if v > 0i64 { v.to_u64() } else { def_t.total_ms },
+                        _ => def_t.total_ms,
+                    }
+
                     requests.push(bloodyhttp.core.RequestSpec {
+                        id,
                         name: req_name,
                         method: bloodyhttp.core.HttpMethod.from_str(method_str),
-                        ..base
+                        url,
+                        params,
+                        headers,
+                        auth,
+                        body,
+                        timeout: bloodyhttp.core.TimeoutSpec {
+                            connect_ms,
+                            headers_ms,
+                            idle_ms,
+                            total_ms,
+                        },
                     })
                 }
             }
