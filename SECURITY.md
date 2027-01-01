@@ -10,6 +10,8 @@
    - Non-HTTP(S) schemes (`file://`, etc.) and control characters (`\r`, `\n`, NUL) are rejected.
 2. **Redirect Enforcement (`src/transport/http_driver.blood`):**
    - Maximum `5` redirect hops (`MAX_REDIRECTS`).
+   - The request body follows the method: 307/308, and 301/302 on non-POST methods, resend it to the new target, including cross-origin targets.
+   - `total_ms` bounds the whole redirect chain.
    - Every redirect `Location` is re-validated against `SecurityPolicy` (blocks SSRF redirects to private/loopback targets).
    - HTTPS -> HTTP downgrade redirects are blocked (`allow_https_downgrade: false`).
    - Cross-origin redirects strip `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, and `X-Auth-Token` (`strip_sensitive_cross_origin: true`).

@@ -1,6 +1,7 @@
 # CHANGELOG.md
 
 ## Unreleased
+- Redirects: 301/302 now rewrite only POST to GET, so PUT, PATCH, and DELETE keep their method and body; a rewrite to GET drops content headers; fragments are inherited (RFC 9110); `total_ms` bounds the whole redirect chain.
 - Fixed path-relative, query-only, and fragment-only HTTP redirects resolving against the origin instead of the current URL (PR01-06).
 - Redirect `Location` values with userinfo, whitespace or control bytes, or a non-HTTP scheme are now rejected.
 

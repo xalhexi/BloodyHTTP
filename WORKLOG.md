@@ -252,3 +252,8 @@
 - Live check with the release CLI against a local Python server (`--local-dev`, plain HTTP): path-relative, query-only, root-relative, and relative-with-fragment redirects reached the expected paths.
 - Open finding: `scripts/package_desktop_linux.sh` builds `bloodyhttp.ui.desktop`, which fails; `bloodyhttp.ui.main` builds on Ubuntu 24.04.5.
 - Open finding: both shipping `main` functions provide `tls.Unaudited`.
+
+## 2027-01-01 — Redirect method, timeout, and fragment semantics
+- Checked against RFC 9110 sections 10.2.2 and 15.4.
+- `./scripts/bloodw check` -> `ok: check`; uncached suite `77/77`. Against the previous driver 4 of the 5 new tests fail; the 307/308 guard test passes on both.
+- A temporary live test with the real reactor client and a slow local server passed with the change and failed without it (1604 ms spent on a 600 ms budget).
