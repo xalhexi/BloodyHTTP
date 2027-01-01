@@ -100,3 +100,202 @@ pub fn validate_redirect_scheme(from_url: str, to_url: str, policy: SecurityPoli
         true
     }
 }
+
+priv fn ascii_lower_str(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        out.push_byte(if ch >= 65u8 && ch <= 90u8 { ch + 32u8 } else { ch })
+        i += 1u64
+    }
+    (out.to_str() ?? s).clone()
+}
+
+priv fn has_control_chars(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch < 32u8 || ch == 127u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Extracts the authority (`host[:port]` without userinfo) from a URL.
+pub fn extract_authority(url: str) -> str {
+    let raw = std.bytes.of_str(url)
+    let i: u64 = 0u64
+    let auth_start: u64 = 0u64
+    while i + 2u64 < raw.len() {
+        if raw[i] == 58u8 && raw[i + 1u64] == 47u8 && raw[i + 2u64] == 47u8 {
+            auth_start = i + 3u64
+            break
+        }
+        i += 1u64
+    }
+    let auth_end = raw.len()
+    let j = auth_start
+    while j < raw.len() {
+        let ch = raw[j]
+        if ch == 47u8 || ch == 63u8 || ch == 35u8 {
+            auth_end = j
+            break
+        }
+        if ch == 64u8 {
+            auth_start = j + 1u64
+        }
+        j += 1u64
+    }
+    let out = std.bytes.Bytes.new()
+    let k = auth_start
+    while k < auth_end {
+        let ch = raw[k]
+        out.push_byte(if ch >= 65u8 && ch <= 90u8 { ch + 32u8 } else { ch })
+        k += 1u64
+    }
+    (out.to_str() ?? "").clone()
+}
+
+/// Extracts the lowercase hostname (without port or IPv6 brackets) from a URL.
+pub fn extract_host(url: str) -> str {
+    let auth = extract_authority(url)
+    let raw = std.bytes.of_str(auth)
+    if raw.len() == 0u64 {
+        return ""
+    }
+    if raw[0] == 91u8 {
+        // Bracketed IPv6 literal: [::1]:8080 -> ::1
+        let out = std.bytes.Bytes.new()
+        let i: u64 = 1u64
+        while i < raw.len() && raw[i] != 93u8 {
+            out.push_byte(raw[i])
+            i += 1u64
+        }
+        return (out.to_str() ?? "").clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() && raw[i] != 58u8 {
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    (out.to_str() ?? "").clone()
+}
+
+priv fn parse_ipv4_octets(host: str) -> Option<(u8, u8, u8, u8)> {
+    let raw = std.bytes.of_str(host)
+    let octets: Vec<u8> = []
+    let cur: u64 = 0u64
+    let digits: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch >= 48u8 && ch <= 57u8 {
+            cur = cur * 10u64 + (ch - 48u8).to_u64()
+            if cur > 255u64 {
+                return .None
+            }
+            digits += 1u64
+        } else if ch == 46u8 {
+            if digits == 0u64 {
+                return .None
+            }
+            octets.push(cur.to_u8())
+            cur = 0u64
+            digits = 0u64
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    if digits == 0u64 {
+        return .None
+    }
+    octets.push(cur.to_u8())
+    if octets.len() != 4u64 {
+        return .None
+    }
+    .Some((octets[0], octets[1], octets[2], octets[3]))
+}
+
+/// Returns true for localhost, loopback, link-local, or RFC1918/ULA private addresses.
+pub fn is_private_or_loopback_host(host: str) -> bool {
+    let h = ascii_lower_str(host.trim())
+    if h == "" {
+        return true
+    }
+    if h == "localhost" || h.ends_with(".localhost") || h == "::1" || h == "::" {
+        return true
+    }
+    if h.starts_with("fc") || h.starts_with("fd") || h.starts_with("fe8") || h.starts_with("fe9") || h.starts_with("fea") || h.starts_with("feb") {
+        if h.contains(":") {
+            return true
+        }
+    }
+    match parse_ipv4_octets(h) {
+        .Some((a, b, _, _)) => {
+            a == 0u8
+                || a == 10u8
+                || a == 127u8
+                || (a == 169u8 && b == 254u8)
+                || (a == 172u8 && b >= 16u8 && b <= 31u8)
+                || (a == 192u8 && b == 168u8)
+        }
+        .None => false,
+    }
+}
+
+/// Validates an HTTP/HTTPS target URL against `policy`. Returns `Some(reason)` when blocked.
+pub fn validate_request_url(url: str, policy: SecurityPolicy) -> Option<str> {
+    if has_control_chars(url) {
+        return .Some("URL contains control characters")
+    }
+    let scheme = extract_scheme(url)
+    if scheme != "http" && scheme != "https" {
+        return .Some("unsupported URL scheme (expected http or https)")
+    }
+    let host = extract_host(url)
+    if host == "" {
+        return .Some("URL is missing a host")
+    }
+    if !policy.allow_private_ips && is_private_or_loopback_host(host) {
+        return .Some("private or loopback host blocked by SecurityPolicy: ${host}")
+    }
+    .None
+}
+
+/// Validates a WebSocket target URL against `policy`. Returns `Some(reason)` when blocked.
+pub fn validate_ws_url(url: str, policy: SecurityPolicy) -> Option<str> {
+    if has_control_chars(url) {
+        return .Some("WebSocket URL contains control characters")
+    }
+    let scheme = extract_scheme(url)
+    if scheme != "ws" && scheme != "wss" {
+        return .Some("unsupported WebSocket scheme (expected ws or wss)")
+    }
+    let host = extract_host(url)
+    if host == "" {
+        return .Some("WebSocket URL is missing a host")
+    }
+    if !policy.allow_private_ips && is_private_or_loopback_host(host) {
+        return .Some("private or loopback WebSocket host blocked by SecurityPolicy: ${host}")
+    }
+    .None
+}
+
+/// Returns true when sensitive credentials must be stripped on redirect between two URLs.
+pub fn should_strip_credentials_on_redirect(from_url: str, to_url: str, policy: SecurityPolicy) -> bool {
+    if !policy.strip_sensitive_cross_origin {
+        return false
+    }
+    let from_scheme = extract_scheme(from_url)
+    let to_scheme = extract_scheme(to_url)
+    let from_auth = extract_authority(from_url)
+    let to_auth = extract_authority(to_url)
+    from_scheme != to_scheme || from_auth != to_auth
+}

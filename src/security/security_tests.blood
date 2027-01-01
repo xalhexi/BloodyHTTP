@@ -24,3 +24,29 @@ test "https downgrade redirect is rejected by strict policy" {
     assert validate_redirect_scheme("https://api.example.com/a", "https://api.example.com/b", strict)
     assert validate_redirect_scheme("http://localhost:8080/a", "https://localhost:8443/b", strict)
 }
+
+test "private and loopback hosts are blocked by strict policy and allowed in local_dev" {
+    let strict = SecurityPolicy.strict()
+    let dev = SecurityPolicy.local_dev()
+
+    assert validate_request_url("http://127.0.0.1:8080/admin", strict) is .Some(_)
+    assert validate_request_url("https://localhost/api", strict) is .Some(_)
+    assert validate_request_url("http://169.254.169.254/latest/meta-data/", strict) is .Some(_)
+    assert validate_request_url("http://10.0.0.5/internal", strict) is .Some(_)
+    assert validate_request_url("http://172.16.0.1/metrics", strict) is .Some(_)
+    assert validate_request_url("http://192.168.1.1/router", strict) is .Some(_)
+    assert validate_request_url("http://[::1]:3000/health", strict) is .Some(_)
+    assert validate_request_url("file:///etc/passwd", strict) is .Some(_)
+    assert validate_request_url("https://api.example.com/v1\r\nX-Injected: 1", strict) is .Some(_)
+
+    assert validate_request_url("https://api.example.com/v1/users", strict) is .None
+    assert validate_request_url("http://127.0.0.1:8080/admin", dev) is .None
+    assert validate_request_url("file:///etc/passwd", dev) is .Some(_)
+}
+
+test "cross-origin redirect strips credentials when origin differs" {
+    let strict = SecurityPolicy.strict()
+    assert should_strip_credentials_on_redirect("https://api.example.com/a", "https://cdn.other.com/b", strict)
+    assert should_strip_credentials_on_redirect("https://api.example.com:443/a", "https://api.example.com:8443/b", strict)
+    assert !should_strip_credentials_on_redirect("https://api.example.com/a", "https://api.example.com/b", strict)
+}

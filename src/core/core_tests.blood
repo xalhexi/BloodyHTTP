@@ -26,3 +26,12 @@ test "build_url_with_params appends only enabled params" {
     assert build_url_with_params("https://example.com/items", params.view_of()) == "https://example.com/items?page=2&limit=50"
     assert build_url_with_params("https://example.com/items?sort=asc", params.view_of()) == "https://example.com/items?sort=asc&page=2&limit=50"
 }
+
+test "build_url_with_params percent-encodes reserved characters" {
+    let params: Vec<KeyValue> = [
+        KeyValue.new("q", "hello world&admin=true#frag"),
+        KeyValue.new("k+1", "a/b?c=1%"),
+    ]
+    let built = build_url_with_params("https://example.com/search", params.view_of())
+    assert built == "https://example.com/search?q=hello%20world%26admin%3Dtrue%23frag&k%2B1=a%2Fb%3Fc%3D1%25"
+}

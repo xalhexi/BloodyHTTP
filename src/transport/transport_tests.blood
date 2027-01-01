@@ -83,3 +83,80 @@ test "execute_http_observed measures ttfb/transfer and marks unexposed hooks" {
         assert !observed.timing.tls.available
     }
 }
+
+test "execute_http blocks private/loopback SSRF and invalid schemes under strict policy" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/latest/meta-data/", 200u16, "secret-creds")
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let ssrf_spec = bloodyhttp.core.RequestSpec.get("req-ssrf", "http://169.254.169.254/latest/meta-data/")
+        let blocked_ssrf = try {
+            let _ = execute_http(ssrf_spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked_ssrf
+
+        let file_spec = bloodyhttp.core.RequestSpec.get("req-file", "file:///etc/passwd")
+        let blocked_file = try {
+            let _ = execute_http(file_spec, bloodyhttp.security.SecurityPolicy.local_dev(), src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked_file
+    }
+}
+
+test "execute_http enforces max_response_bytes as SecurityBlocked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/big", 200u16, "0123456789ABCDEF")
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let tight = bloodyhttp.security.SecurityPolicy {
+            allow_https_downgrade: false,
+            strip_sensitive_cross_origin: true,
+            allow_private_ips: false,
+            max_response_bytes: 8u64,
+        }
+        let spec = bloodyhttp.core.RequestSpec.get("req-big", "https://api.example.com/big")
+        let blocked = try {
+            let _ = execute_http(spec, tight, src.token())?
+            false
+        } catch {
+            TransportError.SecurityBlocked(_) => true,
+            _ => false,
+        }
+        assert blocked
+    }
+}
+
+test "ws_driver validates connect URLs and bounds payload size" {
+    let strict = bloodyhttp.security.SecurityPolicy.strict()
+    let blocked_ws = try {
+        validate_ws_connect_url("ws://127.0.0.1:9001/ws", strict)?
+        false
+    } catch {
+        TransportError.SecurityBlocked(_) => true,
+        _ => false,
+    }
+    assert blocked_ws
+
+    let log = BoundedWsLog.new(4u64)
+    let _ = log.push_checked(.Outbound, "text", "ok", 1i64, 8u64)?
+    let blocked_frame = try {
+        let _ = log.push_checked(.Inbound, "text", "too-long-payload", 2i64, 8u64)?
+        false
+    } catch {
+        TransportError.SecurityBlocked(_) => true,
+        _ => false,
+    }
+    assert blocked_frame
+}

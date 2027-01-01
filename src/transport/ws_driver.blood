@@ -46,6 +46,32 @@ pub fn BoundedWsLog.len(log: BoundedWsLog) -> u64 {
     log.entries.len()
 }
 
+/// Validates a WebSocket target URL against `policy` before opening a socket.
+pub fn validate_ws_connect_url(
+    url: str,
+    policy: bloodyhttp.security.SecurityPolicy,
+) fails { TransportError } {
+    match bloodyhttp.security.validate_ws_url(url, policy) {
+        .Some(reason) => fail .SecurityBlocked(reason),
+        .None => {}
+    }
+}
+
+/// Pushes a WebSocket message entry while enforcing `max_payload_bytes` to prevent memory exhaustion.
+pub fn BoundedWsLog.push_checked(
+    mut log: BoundedWsLog,
+    direction: bloodyhttp.core.WsDirection,
+    kind: str,
+    payload: str,
+    timestamp_ns: i64,
+    max_payload_bytes: u64,
+) -> u64 fails { TransportError } {
+    if std.bytes.of_str(payload).len() > max_payload_bytes {
+        fail .SecurityBlocked("WebSocket payload exceeded max_payload_bytes")
+    }
+    log.push(direction, kind, payload, timestamp_ns)
+}
+
 /// Flushes any pending outbound WebSocket bytes from `client` over `fd`.
 pub fn ws_flush_tx(fd: std.os.Fd, mut client: http.WsClient) needs { std.sys.Net } fails { std.sys.IoError } {
     if client.has_tx() {

@@ -74,6 +74,40 @@ pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
 }
 
 /// Appends enabled query parameters to `base_url`.
+priv fn is_unreserved_url_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)       // A-Z
+        || (b >= 97u8 && b <= 122u8) // a-z
+        || (b >= 48u8 && b <= 57u8)  // 0-9
+        || b == 45u8                 // '-'
+        || b == 95u8                 // '_'
+        || b == 46u8                 // '.'
+        || b == 126u8                // '~'
+}
+
+priv fn hex_upper_nibble(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+/// Percent-encodes a URL query component per RFC 3986 unreserved characters.
+pub fn percent_encode_component(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b = raw[i]
+        if is_unreserved_url_byte(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8) // '%'
+            out.push_byte(hex_upper_nibble((b >> 4u8) & 15u8))
+            out.push_byte(hex_upper_nibble(b & 15u8))
+        }
+        i += 1u64
+    }
+    (out.to_str() ?? "").clone()
+}
+
+/// Appends enabled query parameters to `base_url` with RFC 3986 percent-encoding.
 pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
     let has_any = false
     for p in params {
@@ -101,12 +135,14 @@ pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
         } else {
             out.push_byte(38u8) // '&'
         }
-        out.push_bytes(std.bytes.of_str(p.key).view_of())
+        let enc_key = percent_encode_component(p.key)
+        let enc_val = percent_encode_component(p.value)
+        out.push_bytes(std.bytes.of_str(enc_key).view_of())
         out.push_byte(61u8) // '='
-        out.push_bytes(std.bytes.of_str(p.value).view_of())
+        out.push_bytes(std.bytes.of_str(enc_val).view_of())
     }
 
-    out.to_str() ?? base_url.clone()
+    (out.to_str() ?? base_url).clone()
 }
 
 

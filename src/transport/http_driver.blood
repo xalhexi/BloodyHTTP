@@ -7,11 +7,33 @@ pub enum TransportError {
     SecurityBlocked(str),
 }
 
+priv fn map_client_error(err: http.ClientError) -> TransportError {
+    match err {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.PrivateAddress { .. }
+            | http.RequestError.Downgrade { .. }
+            | http.RequestError.Insecure
+            | http.RequestError.BadRedirect { .. }
+            | http.RequestError.TooManyRedirects { .. } => .SecurityBlocked(err.describe()),
+            http.RequestError.Cancelled => .Cancelled,
+            _ => .Http(err.describe()),
+        },
+        http.ClientError.Response { kind, .. } => match kind {
+            http.ResponseError.BodyTooLarge { .. } => .SecurityBlocked(err.describe()),
+            _ => .Http(err.describe()),
+        },
+    }
+}
+
 priv fn build_client_request(
     spec: bloodyhttp.core.RequestSpec,
     policy: bloodyhttp.security.SecurityPolicy,
 ) -> http.ClientRequest fails { TransportError } {
     let full_url = bloodyhttp.core.build_url_with_params(spec.url, spec.params.view_of())
+    match bloodyhttp.security.validate_request_url(full_url, policy) {
+        .Some(reason) => fail .SecurityBlocked(reason),
+        .None => {}
+    }
     let req = match spec.method {
         .Get => http.ClientRequest.get(full_url),
         .Post => http.ClientRequest.post(full_url),
@@ -122,7 +144,7 @@ pub fn execute_http_observed(
             if cancel.is_cancelled() {
                 fail .Cancelled
             }
-            fail .Http(e.describe())
+            fail map_client_error(e)
         }
     }
 
@@ -156,13 +178,13 @@ pub fn execute_http_observed(
                 if cancel.is_cancelled() {
                     fail .Cancelled
                 }
-                fail .Http(e.describe())
+                fail map_client_error(e)
             }
         }
         if chunk.data.len() > 0u64 {
             if body_vec.len() + chunk.data.len() > policy.max_response_bytes {
                 http.BodyHandle.close_quiet(move body_handle)
-                fail .Http("response body exceeded max_response_bytes")
+                fail .SecurityBlocked("response body exceeded max_response_bytes")
             }
             for b in chunk.data {
                 body_vec.push(b)
