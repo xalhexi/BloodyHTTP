@@ -64,3 +64,17 @@ test "trailing-dot, ipv4-mapped ipv6, cgnat, and url userinfo redaction" {
     assert clean_url == "https://[REDACTED]@api.example.com/v1/me?x=1"
     assert !clean_url.contains("s3cr3t")
 }
+
+test "ipv6 zone id, expanded loopback, multicast, and strict ws:// blocking" {
+    let strict = SecurityPolicy.strict()
+    let dev = SecurityPolicy.local_dev()
+
+    assert validate_request_url("http://[fe80::1%eth0]:8080/status", strict) is .Some(_)
+    assert validate_request_url("http://[0:0:0:0:0:0:0:1]:8080/status", strict) is .Some(_)
+    assert validate_request_url("http://224.0.0.1/multicast", strict) is .Some(_)
+    assert validate_request_url("http://255.255.255.255/broadcast", strict) is .Some(_)
+
+    assert validate_ws_url("ws://echo.websocket.events", strict) is .Some(_)
+    assert validate_ws_url("wss://echo.websocket.events", strict) is .None
+    assert validate_ws_url("ws://127.0.0.1:9001/ws", dev) is .None
+}

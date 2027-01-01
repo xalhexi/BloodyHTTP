@@ -116,17 +116,13 @@ priv fn map_ws_conn_error(err: http.WsConnError) -> TransportError {
     }
 }
 
-pub fn WsLiveConn.connect(
-    url: str,
+pub fn ws_dial_config_for_policy(
     policy: bloodyhttp.security.SecurityPolicy,
     max_payload_bytes: u64,
-) -> WsLiveConn
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
-    fails { TransportError } {
-    validate_ws_connect_url(url, policy)?
+) -> http.WsDialConfig {
     let cap = if max_payload_bytes == 0u64 { 1_048_576u64 } else { max_payload_bytes }
-    let dial_cfg = http.WsDialConfig {
-        allow_insecure: true,
+    http.WsDialConfig {
+        allow_insecure: policy.allow_private_ips || policy.allow_https_downgrade,
         allow_private_ips: policy.allow_private_ips,
         connect_timeout_ms: 10_000u64,
         client: http.WsClientConfig {
@@ -136,6 +132,17 @@ pub fn WsLiveConn.connect(
             auto_pong: true,
         },
     }
+}
+
+pub fn WsLiveConn.connect(
+    url: str,
+    policy: bloodyhttp.security.SecurityPolicy,
+    max_payload_bytes: u64,
+) -> WsLiveConn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { TransportError } {
+    validate_ws_connect_url(url, policy)?
+    let dial_cfg = ws_dial_config_for_policy(policy, max_payload_bytes)
     let conn = try {
         http.WsConn.connect(url, [], .None, dial_cfg)?
     } catch {

@@ -226,3 +226,20 @@ test "execute_http enforces redirect security: downgrade, SSRF target, max hops,
         assert (std.bytes.Bytes.from_vec(resp.body.clone()).to_str() ?? "") == "ok-final"
     }
 }
+
+test "reactor_config_for_policy and ws_dial_config_for_policy enforce strict vs local_dev" {
+    let strict = bloodyhttp.security.SecurityPolicy.strict()
+    let dev = bloodyhttp.security.SecurityPolicy.local_dev()
+
+    let r_strict = reactor_config_for_policy(strict)
+    assert !r_strict.allow_private_ips
+    let r_dev = reactor_config_for_policy(dev)
+    assert r_dev.allow_private_ips
+
+    let ws_strict = ws_dial_config_for_policy(strict, 1024u64)
+    assert !ws_strict.allow_insecure
+    assert !ws_strict.allow_private_ips
+    let ws_dev = ws_dial_config_for_policy(dev, 1024u64)
+    assert ws_dev.allow_insecure
+    assert ws_dev.allow_private_ips
+}
