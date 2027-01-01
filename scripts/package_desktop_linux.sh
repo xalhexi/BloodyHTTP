@@ -6,8 +6,17 @@ VERSION="${1:-1.0.0}"
 OUT_DIR="$ROOT/dist"
 DEB_ROOT="$OUT_DIR/deb-pkg"
 APPDIR="$OUT_DIR/BloodyHTTP.AppDir"
+DESKTOP_SOURCE="$ROOT/packaging/linux/bloodyhttp.desktop"
+ICON_SOURCE="$ROOT/packaging/linux/bloodyhttp.svg"
 
 mkdir -p "$OUT_DIR"
+
+for source in "$DESKTOP_SOURCE" "$ICON_SOURCE"; do
+  if [ ! -s "$source" ]; then
+    echo "error: required packaging asset missing or empty: $source" >&2
+    exit 1
+  fi
+done
 
 echo "==> Building bloodyhttp.main (--release)"
 "$ROOT/scripts/bloodw" build bloodyhttp.main --release
@@ -37,11 +46,10 @@ mkdir -p \
   "$DEB_ROOT/usr/share/applications" \
   "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
 
-cp "$CLI_BIN" "$DEB_ROOT/usr/bin/bloodyhttp"
-cp "$GUI_BIN" "$DEB_ROOT/usr/bin/bloodyhttp-gui"
-chmod 0755 "$DEB_ROOT/usr/bin/bloodyhttp" "$DEB_ROOT/usr/bin/bloodyhttp-gui"
-cp "$ROOT/packaging/linux/bloodyhttp.desktop" "$DEB_ROOT/usr/share/applications/bloodyhttp.desktop"
-cp "$ROOT/packaging/linux/bloodyhttp.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/bloodyhttp.svg"
+install -m 0755 "$CLI_BIN" "$DEB_ROOT/usr/bin/bloodyhttp"
+install -m 0755 "$GUI_BIN" "$DEB_ROOT/usr/bin/bloodyhttp-gui"
+install -m 0644 "$DESKTOP_SOURCE" "$DEB_ROOT/usr/share/applications/bloodyhttp.desktop"
+install -m 0644 "$ICON_SOURCE" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/bloodyhttp.svg"
 
 cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: bloodyhttp
@@ -64,19 +72,21 @@ echo "Built $OUT_DIR/bloodyhttp_${VERSION}_amd64.deb"
 
 echo "==> Staging AppDir ($VERSION)"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin"
-cp "$CLI_BIN" "$APPDIR/usr/bin/bloodyhttp"
-cp "$GUI_BIN" "$APPDIR/usr/bin/bloodyhttp-gui"
-cp "$ROOT/packaging/linux/bloodyhttp.desktop" "$APPDIR/bloodyhttp.desktop"
-cp "$ROOT/packaging/linux/bloodyhttp.svg" "$APPDIR/bloodyhttp.svg"
-cp "$ROOT/packaging/linux/bloodyhttp.svg" "$APPDIR/.DirIcon"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+install -m 0755 "$CLI_BIN" "$APPDIR/usr/bin/bloodyhttp"
+install -m 0755 "$GUI_BIN" "$APPDIR/usr/bin/bloodyhttp-gui"
+install -m 0644 "$DESKTOP_SOURCE" "$APPDIR/bloodyhttp.desktop"
+install -m 0644 "$ICON_SOURCE" "$APPDIR/bloodyhttp.svg"
+install -m 0644 "$ICON_SOURCE" "$APPDIR/.DirIcon"
+install -m 0644 "$ICON_SOURCE" "$APPDIR/usr/share/icons/hicolor/scalable/apps/bloodyhttp.svg"
+
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
-HERE="$(dirname "$(readlink -f "$0")")"
-export PATH="$HERE/usr/bin:$PATH"
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 exec "$HERE/usr/bin/bloodyhttp-gui" "$@"
 EOF
-chmod 0755 "$APPDIR/AppRun" "$APPDIR/usr/bin/bloodyhttp" "$APPDIR/usr/bin/bloodyhttp-gui"
+chmod 0755 "$APPDIR/AppRun"
 
 if ! command -v appimagetool >/dev/null 2>&1; then
   echo "error: appimagetool is required to build AppImage (staged AppDir at $APPDIR)" >&2
