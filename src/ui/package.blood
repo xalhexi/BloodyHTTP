@@ -1,7 +1,7 @@
 Package {
     name: "bloodyhttp.ui"
     version: "0.1.0"
-    entry: "bloodyhttp.ui.desktop"
+    entry: "bloodyhttp.ui.main"
     deps: [
         Dep { name: "bloodyhttp.engine", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
         Dep { name: "bloodyhttp.core" },

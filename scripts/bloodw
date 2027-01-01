@@ -1,8 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
-BLOOD_BIN="/data/.blood/toolchains/v0.0.29/blood"
-if [ ! -x "$BLOOD_BIN" ]; then
-  echo "error: pinned Blood v0.0.29 not found at $BLOOD_BIN" >&2
-  exit 1
-fi
-exec "$BLOOD_BIN" "$@"
+
+REQUIRED_VERSION="0.0.29"
+
+resolve_blood_bin() {
+  if [ -n "${BLOOD_BIN:-}" ]; then
+    if [ ! -x "$BLOOD_BIN" ]; then
+      echo "error: BLOOD_BIN is set to '$BLOOD_BIN', which does not exist or is not executable" >&2
+      return 1
+    fi
+    printf '%s\n' "$BLOOD_BIN"
+    return 0
+  fi
+
+  local candidates=()
+  if [ -n "${BLOOD_HOME:-}" ]; then
+    candidates+=("${BLOOD_HOME}/toolchains/v${REQUIRED_VERSION}/blood")
+  fi
+  candidates+=(
+    "${HOME:-}/.blood/toolchains/v${REQUIRED_VERSION}/blood"
+    "${XDG_DATA_HOME:-${HOME:-}/.local/share}/blood/toolchains/v${REQUIRED_VERSION}/blood"
+    "/data/.blood/toolchains/v${REQUIRED_VERSION}/blood"
+    "/opt/blood/toolchains/v${REQUIRED_VERSION}/blood"
+  )
+
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  if command -v blood >/dev/null 2>&1; then
+    local path_bin path_ver
+    path_bin="$(command -v blood)"
+    path_ver="$("$path_bin" --version 2>/dev/null || true)"
+    case "$path_ver" in
+      "blood ${REQUIRED_VERSION}"*)
+        printf '%s\n' "$path_bin"
+        return 0
+        ;;
+      *)
+        echo "error: found '$path_bin' ($path_ver), but BloodyHTTP requires Blood v${REQUIRED_VERSION}." >&2
+        echo "hint: install Blood v${REQUIRED_VERSION} or set BLOOD_BIN=/path/to/blood (or BLOOD_HOME=/path/to/blood-home)" >&2
+        return 1
+        ;;
+    esac
+  fi
+
+  echo "error: Blood v${REQUIRED_VERSION} toolchain not found." >&2
+  echo "searched: BLOOD_BIN, BLOOD_HOME/toolchains/v${REQUIRED_VERSION}/blood, ~/.blood/toolchains/v${REQUIRED_VERSION}/blood, /data/.blood/toolchains/v${REQUIRED_VERSION}/blood, PATH" >&2
+  echo "hint: set BLOOD_BIN=/path/to/blood or BLOOD_HOME=/path/to/blood-home" >&2
+  return 1
+}
+
+RESOLVED_BLOOD_BIN="$(resolve_blood_bin)"
+exec "$RESOLVED_BLOOD_BIN" "$@"

@@ -26,12 +26,11 @@ if [ ! -x "$CLI_BIN" ]; then
   exit 1
 fi
 
-echo "==> Building bloodyhttp.ui.desktop (--release)"
-"$ROOT/scripts/bloodw" build bloodyhttp.ui.desktop --release
-GUI_BIN="$ROOT/bloodyhttp.ui"
-[ -x "$GUI_BIN" ] || GUI_BIN="$ROOT/bloodyhttp.ui.desktop"
+echo "==> Building bloodyhttp.ui.main (--release)"
+GUI_BIN="$ROOT/bloodyhttp-gui"
+"$ROOT/scripts/bloodw" build bloodyhttp.ui.main --release -o "$GUI_BIN"
 if [ ! -x "$GUI_BIN" ]; then
-  echo "error: expected built GUI binary in $ROOT" >&2
+  echo "error: expected built GUI binary at $GUI_BIN" >&2
   exit 1
 fi
 
