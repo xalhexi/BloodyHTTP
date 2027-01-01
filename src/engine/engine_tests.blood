@@ -1,0 +1,74 @@
+namespace bloodyhttp.engine
+
+test "run_observed_for_worker does not duplicate HTTP request when SQLite persistence fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/orders", 201u16, r#"{"order_id":42}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "req-no-dup",
+            name: "Create Order",
+            method: .Post,
+            url: "https://api.example.com/orders",
+            params: [],
+            headers: [],
+            auth: .None,
+            body: .Json(r#"{"item":"book"}"#),
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+        let vars: Vec<bloodyhttp.core.VariableEntry> = []
+        // "/tmp" is a directory, so HistoryStore.open("/tmp") fails with bsqlite.Error.
+        let (outcome, warn) = run_observed_for_worker(
+            move spec,
+            vars.view_of(),
+            bloodyhttp.security.SecurityPolicy.strict(),
+            src.token(),
+            "",
+            "/tmp",
+            1_000i64,
+        )
+
+        match outcome {
+            .Completed { summary, .. } => assert summary.status == 201u16,
+            _ => assert false,
+        }
+        assert warn is .Some(_)
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}
+
+test "AppEngine.execute_http does not duplicate HTTP request when SQLite persistence fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/charge", 200u16, r#"{"charged":true}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let eng = AppEngine {
+            workspace: bloodyhttp.persistence.WorkspaceManager.new("Test", "dev"),
+            policy: bloodyhttp.security.SecurityPolicy.strict(),
+            data_dir: "",
+            history_db_path: "/tmp",
+        }
+        let spec = bloodyhttp.core.RequestSpec {
+            id: "req-exec-no-dup",
+            name: "Charge",
+            method: .Post,
+            url: "https://api.example.com/charge",
+            params: [],
+            headers: [],
+            auth: .None,
+            body: .Json("{}"),
+            timeout: bloodyhttp.core.TimeoutSpec.default(),
+        }
+
+        let outcome = eng.execute_http(move spec, src.token(), 2_000i64)
+        match outcome {
+            .Completed { summary, .. } => assert summary.status == 200u16,
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}

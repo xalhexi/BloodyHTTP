@@ -35,3 +35,15 @@ test "build_url_with_params percent-encodes reserved characters" {
     let built = build_url_with_params("https://example.com/search", params.view_of())
     assert built == "https://example.com/search?q=hello%20world%26admin%3Dtrue%23frag&k%2B1=a%2Fb%3Fc%3D1%25"
 }
+
+test "build_url_with_params inserts query before URL fragment" {
+    let params: Vec<KeyValue> = [KeyValue.new("tab", "headers")]
+    let built = build_url_with_params("https://example.com/docs#section", params.view_of())
+    assert built == "https://example.com/docs?tab=headers#section"
+}
+
+test "substitute_vars handles unclosed braces before valid placeholder" {
+    let vars: Vec<VariableEntry> = [VariableEntry.new("host", "api.example.com", false)]
+    let expanded = substitute_vars("{{unclosed {{host}}/v1", vars.view_of())
+    assert expanded == "{{unclosed api.example.com/v1"
+}

@@ -397,11 +397,16 @@ priv fn format_json_text(raw: str) -> Option<str> {
 }
 
 priv fn truncate_preview(raw: str) -> str {
-    if std.bytes.of_str(raw).len() <= MAX_UI_PREVIEW_BYTES {
+    let raw_bytes = std.bytes.of_str(raw)
+    if raw_bytes.len() <= MAX_UI_PREVIEW_BYTES {
         return raw.clone()
     }
-    let head = raw[0..MAX_UI_PREVIEW_BYTES]
-    "${head}\n\n... [truncated for UI responsiveness; ${std.bytes.of_str(raw).len()} total bytes]"
+    let cut = MAX_UI_PREVIEW_BYTES
+    while cut > 0u64 && (raw_bytes[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    let head = raw[0..cut]
+    "${head}\n\n... [truncated for UI responsiveness; ${raw_bytes.len()} total bytes]"
 }
 
 priv fn load_spec_into_draft(mut draft: bloodyhttp.core.HttpStudioDraft, spec: bloodyhttp.core.RequestSpec) {
@@ -1303,61 +1308,61 @@ priv enum HttpWorkerCmd {
 }
 
 priv fn run_http_job(
-    move job: HttpWorkerCmd,
+    req_id: u64,
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: Vec<bloodyhttp.core.VariableEntry>,
+    policy: bloodyhttp.security.SecurityPolicy,
+    data_dir: str,
+    history_db_path: str,
     sink: std.sync.Sink<DesktopMsg>,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, http.HostLookup, std.tasks.Tasks, tls.Tls } {
-    match move job {
-        .Send { req_id, spec, vars, policy, data_dir, history_db_path } => {
-            scope {
-                let cancel = std.tasks.scope_token()
-                let reactor_cfg = bloodyhttp.transport.reactor_config_for_policy(policy)
-                provide { http.Client.Reactor(reactor_cfg) } {
-                    let (outcome, hist_warn) = bloodyhttp.engine.run_observed_for_worker(
-                        move spec,
-                        vars.view_of(),
-                        policy,
-                        cancel,
-                        data_dir,
-                        history_db_path,
-                        0i64,
-                    )
-                    match hist_warn {
-                        .Some(w) => {
-                            let _ = sink.send(.PersistenceError(w))
-                        }
-                        .None => {}
-                    }
+    scope {
+        let cancel = std.tasks.scope_token()
+        let reactor_cfg = bloodyhttp.transport.reactor_config_for_policy(policy)
+        provide { http.Client.Reactor(reactor_cfg) } {
+            let (outcome, hist_warn) = bloodyhttp.engine.run_observed_for_worker(
+                move spec,
+                vars.view_of(),
+                policy,
+                cancel,
+                data_dir,
+                history_db_path,
+                0i64,
+            )
+            match hist_warn {
+                .Some(w) => {
+                    let _ = sink.send(.PersistenceError(w))
+                }
+                .None => {}
+            }
 
-                    match outcome {
-                        .Completed { summary, timing, .. } => {
-                            let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str()
-                                ?? "<binary ${summary.bytes_received} bytes>"
-                            let _ = sink.send(DesktopMsg.HttpCompleted {
-                                req_id,
-                                status: summary.status,
-                                headers: summary.headers,
-                                body_text,
-                                bytes_received: summary.bytes_received,
-                                ttfb_us: timing.ttfb.duration_us,
-                                transfer_us: timing.transfer.duration_us,
-                                total_us: timing.total.duration_us,
-                            })
-                        }
-                        .Cancelled(_) => {
-                            let _ = sink.send(DesktopMsg.HttpCancelled { req_id })
-                        }
-                        .Failed(ev) => {
-                            let err = match ev {
-                                .RequestFailed { error, .. } => error,
-                                _ => "request failed",
-                            }
-                            let _ = sink.send(DesktopMsg.HttpFailed { req_id, error: err })
-                        }
+            match outcome {
+                .Completed { summary, timing, .. } => {
+                    let body_text = std.bytes.Bytes.from_vec(summary.body.clone()).to_str()
+                        ?? "<binary ${summary.bytes_received} bytes>"
+                    let _ = sink.send(DesktopMsg.HttpCompleted {
+                        req_id,
+                        status: summary.status,
+                        headers: summary.headers,
+                        body_text,
+                        bytes_received: summary.bytes_received,
+                        ttfb_us: timing.ttfb.duration_us,
+                        transfer_us: timing.transfer.duration_us,
+                        total_us: timing.total.duration_us,
+                    })
+                }
+                .Cancelled(_) => {
+                    let _ = sink.send(DesktopMsg.HttpCancelled { req_id })
+                }
+                .Failed(ev) => {
+                    let err = match ev {
+                        .RequestFailed { error, .. } => error,
+                        _ => "request failed",
                     }
+                    let _ = sink.send(DesktopMsg.HttpFailed { req_id, error: err })
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1366,14 +1371,18 @@ priv fn http_worker_loop(
     move sink: std.sync.Sink<DesktopMsg>,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, http.HostLookup, std.tasks.Tasks, tls.Tls } {
     let running = true
+    let next_ch = std.sync.Channel.unbounded<HttpWorkerCmd>()
     while running {
-        let cmd_res: Option<HttpWorkerCmd> = try {
-            .Some(cmd_ch.recv()?)
-        } catch {
-            std.sync.ChannelClosed => {
-                running = false
-                .None
-            }
+        let cmd_res: Option<HttpWorkerCmd> = match next_ch.try_recv() {
+            .Ok(c) => .Some(move c),
+            .Err(_) => try {
+                .Some(cmd_ch.recv()?)
+            } catch {
+                std.sync.ChannelClosed => {
+                    running = false
+                    .None
+                }
+            },
         }
         match move cmd_res {
             .None => {}
@@ -1389,8 +1398,18 @@ priv fn http_worker_loop(
                         let req_task = fork {
                             let task_sink = sink.share()
                             match one_ch.try_recv() {
-                                .Ok(job) => run_http_job(move job, task_sink),
-                                .Err(_) => {},
+                                .Ok(.Send { req_id: jid, spec: jspec, vars: jvars, policy: jpol, data_dir: jdir, history_db_path: jdb }) => {
+                                    run_http_job(
+                                        jid,
+                                        move jspec,
+                                        jvars,
+                                        jpol,
+                                        jdir,
+                                        jdb,
+                                        task_sink,
+                                    )
+                                }
+                                _ => {}
                             }
                             std.sync.Sink.release(move task_sink)
                         }
@@ -1403,7 +1422,6 @@ priv fn http_worker_loop(
                                 .Ok(.Cancel { req_id: cid }) => {
                                     if cid == req_id {
                                         std.tasks.Task.cancel(move req_task)
-                                        let _ = sink.send(DesktopMsg.HttpCancelled { req_id })
                                         break
                                     }
                                 }
@@ -1412,7 +1430,11 @@ priv fn http_worker_loop(
                                     running = false
                                     break
                                 }
-                                .Ok(.Send { .. }) => {}
+                                .Ok(.Send { req_id: nid, spec: nspec, vars: nvars, policy: npol, data_dir: ndir, history_db_path: ndb }) => {
+                                    std.tasks.Task.cancel(move req_task)
+                                    let _ = next_ch.send(.Send { req_id: nid, spec: move nspec, vars: nvars, policy: npol, data_dir: ndir, history_db_path: ndb })
+                                    break
+                                }
                                 .Err(.Timeout) => {}
                                 .Err(.Closed) => {
                                     std.tasks.Task.cancel(move req_task)
@@ -1427,6 +1449,7 @@ priv fn http_worker_loop(
             }
         }
     }
+    std.sync.Channel.release(move next_ch)
     std.sync.Sink.release(move sink)
 }
 

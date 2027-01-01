@@ -281,3 +281,15 @@ test "workspace config save and load roundtrip" {
         try { std.sys.Fs.remove(path)? } catch { _ => {} }
     }
 }
+
+test "safe_storage_stem prevents filename collisions for distinct names" {
+    let a = safe_storage_stem("My API")
+    let b = safe_storage_stem("My/API")
+    let c = safe_storage_stem("My:API")
+    assert a != b
+    assert a != c
+    assert b != c
+    assert !b.contains("/")
+    assert !c.contains(":")
+    assert a == safe_storage_stem("My API")
+}

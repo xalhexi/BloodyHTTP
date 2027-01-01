@@ -31,6 +31,35 @@ pub fn sanitize_filename(name: str) -> str {
     }
 }
 
+priv fn fnv1a_32_hex(input: str) -> str {
+    let raw = std.bytes.of_str(input)
+    let hash: u64 = 2_166_136_261u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        hash = (hash ^ raw[i].to_u64()) * 16_777_619u64
+        hash = hash & 0xFFFF_FFFFu64
+        i += 1u64
+    }
+    let out = std.bytes.Bytes.new()
+    let shift: u64 = 28u64
+    loop {
+        let nib = ((hash >> shift) & 0xFu64).to_u8()
+        out.push_byte(if nib < 10u8 { 48u8 + nib } else { 87u8 + nib })
+        if shift == 0u64 {
+            break
+        }
+        shift -= 4u64
+    }
+    (out.to_str() ?? "00000000").clone()
+}
+
+/// Returns a collision-resistant, path-traversal-safe filename stem for `name`.
+pub fn safe_storage_stem(name: str) -> str {
+    let base = sanitize_filename(name)
+    let tag = fnv1a_32_hex(name)
+    "${base}-${tag}"
+}
+
 pub struct WorkspaceManager {
     pub name: str,
     pub active_env: str,

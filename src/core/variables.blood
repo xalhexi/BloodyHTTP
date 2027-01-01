@@ -35,11 +35,14 @@ pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
 
     while i < len {
         if i + 1u64 < len && bytes[i] == 123u8 && bytes[i + 1u64] == 123u8 {
-            // Look for closing "}}"
+            // Look for closing "}}" without crossing a nested "{{"
             let j = i + 2u64
             let found_end = false
             let end_idx: u64 = 0u64
             while j + 1u64 < len {
+                if bytes[j] == 123u8 && bytes[j + 1u64] == 123u8 {
+                    break
+                }
                 if bytes[j] == 125u8 && bytes[j + 1u64] == 125u8 {
                     found_end = true
                     end_idx = j
@@ -120,9 +123,22 @@ pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
         return base_url.clone()
     }
 
+    let raw_base = std.bytes.of_str(base_url)
+    let frag_idx = raw_base.len()
+    let k: u64 = 0u64
+    while k < raw_base.len() {
+        if raw_base[k] == 35u8 {
+            frag_idx = k
+            break
+        }
+        k += 1u64
+    }
+    let before_frag = base_url[0..frag_idx]
+    let frag_part = if frag_idx < raw_base.len() { base_url[frag_idx..raw_base.len()] } else { "" }
+
     let out = std.bytes.Bytes.new()
-    out.push_bytes(std.bytes.of_str(base_url).view_of())
-    let has_query = base_url.contains("?")
+    out.push_bytes(std.bytes.of_str(before_frag).view_of())
+    let has_query = before_frag.contains("?")
     let first = !has_query
 
     for p in params {
@@ -140,6 +156,9 @@ pub fn build_url_with_params(base_url: str, params: [KeyValue]) -> str {
         out.push_bytes(std.bytes.of_str(enc_key).view_of())
         out.push_byte(61u8) // '='
         out.push_bytes(std.bytes.of_str(enc_val).view_of())
+    }
+    if frag_part != "" {
+        out.push_bytes(std.bytes.of_str(frag_part).view_of())
     }
 
     (out.to_str() ?? base_url).clone()

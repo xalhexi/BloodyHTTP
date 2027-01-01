@@ -115,52 +115,78 @@ pub fn AppEngine.execute_http(
     timestamp_ns: i64,
 ) -> ObservedOutcome needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let vars = eng.workspace.active_variables()
+    let method_str = spec.method.to_str()
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars.view_of())
+    let req_headers = spec.headers.clone()
+    let outcome = run_observed(move spec, vars.view_of(), eng.policy, cancel)
+
     if eng.history_db_path != "" {
-        try {
-            let _ = eng.ensure_data_dir()?
-            let store = bloodyhttp.persistence.HistoryStore.open(eng.history_db_path)?
-            defer store.close()
-            return run_observed_and_record(
-                spec.clone(),
-                vars.view_of(),
-                eng.policy,
-                cancel,
-                mut store,
-                timestamp_ns,
-            )?
-        } catch {
+        match outcome {
+            .Completed { summary, .. } => {
+                try {
+                    let _ = eng.ensure_data_dir()?
+                    let store = bloodyhttp.persistence.HistoryStore.open(eng.history_db_path)?
+                    defer store.close()
+                    store.record_redacted(
+                        method_str,
+                        resolved_url,
+                        req_headers.view_of(),
+                        summary.headers.view_of(),
+                        summary.status,
+                        summary.elapsed_ms,
+                        timestamp_ns,
+                    )?
+                } catch {
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
-    run_observed(move spec, vars.view_of(), eng.policy, cancel)
+    outcome
 }
 
-priv fn try_record_for_worker(
-    move spec: bloodyhttp.core.RequestSpec,
-    vars: [bloodyhttp.core.VariableEntry],
-    policy: bloodyhttp.security.SecurityPolicy,
-    cancel: std.tasks.CancelToken,
+priv fn try_record_completed_history(
+    method_str: str,
+    resolved_url: str,
+    req_headers: [bloodyhttp.core.KeyValue],
+    resp_headers: [bloodyhttp.core.KeyValue],
+    status: u16,
+    elapsed_ms: u64,
+    data_dir: str,
     history_db_path: str,
     timestamp_ns: i64,
-) -> Option<ObservedOutcome> needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if data_dir != "" {
+        try {
+            std.sys.Fs.make_dir_all(data_dir)?
+            std.sys.Fs.make_dir_all("${data_dir}/collections")?
+            std.sys.Fs.make_dir_all("${data_dir}/environments")?
+        } catch {
+            _ => return .Some("Warning: failed to initialize data directory for history"),
+        }
+    }
     try {
         let store = bloodyhttp.persistence.HistoryStore.open(history_db_path)?
         defer store.close()
-        .Some(run_observed_and_record(
-            move spec,
-            vars,
-            policy,
-            cancel,
-            mut store,
+        store.record_redacted(
+            method_str,
+            resolved_url,
+            req_headers,
+            resp_headers,
+            status,
+            elapsed_ms,
             timestamp_ns,
-        )?)
+        )?
+        .None
     } catch {
-        _ => .None,
+        _ => .Some("Warning: failed to write request history to SQLite"),
     }
 }
 
-/// Executes an HTTP request and records redacted history if `history_db_path` is non-empty,
+/// Executes an HTTP request once and records redacted history if `history_db_path` is non-empty,
 /// returning both the `ObservedOutcome` and any non-fatal persistence warning message.
+/// Never re-executes the HTTP request when SQLite persistence fails.
 pub fn run_observed_for_worker(
     move spec: bloodyhttp.core.RequestSpec,
     vars: [bloodyhttp.core.VariableEntry],
@@ -170,32 +196,30 @@ pub fn run_observed_for_worker(
     history_db_path: str,
     timestamp_ns: i64,
 ) -> (ObservedOutcome, Option<str>) needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let method_str = spec.method.to_str()
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let req_headers = spec.headers.clone()
+    let outcome = run_observed(move spec, vars, policy, cancel)
     if history_db_path != "" {
-        let dir_ok = if data_dir != "" {
-            try {
-                std.sys.Fs.make_dir_all(data_dir)?
-                std.sys.Fs.make_dir_all("${data_dir}/collections")?
-                std.sys.Fs.make_dir_all("${data_dir}/environments")?
-                true
-            } catch {
-                _ => false,
+        match outcome {
+            .Completed { summary, .. } => {
+                let warn = try_record_completed_history(
+                    method_str,
+                    resolved_url,
+                    req_headers.view_of(),
+                    summary.headers.view_of(),
+                    summary.status,
+                    summary.elapsed_ms,
+                    data_dir,
+                    history_db_path,
+                    timestamp_ns,
+                )
+                return (outcome, warn)
             }
-        } else {
-            true
-        }
-        if !dir_ok {
-            let outcome = run_observed(move spec, vars, policy, cancel)
-            return (outcome, .Some("Warning: failed to initialize data directory for history"))
-        }
-        match try_record_for_worker(spec.clone(), vars, policy, cancel, history_db_path, timestamp_ns) {
-            .Some(outcome) => return (outcome, .None),
-            .None => {
-                let outcome = run_observed(move spec, vars, policy, cancel)
-                return (outcome, .Some("Warning: failed to write request history to SQLite"))
-            }
+            _ => {}
         }
     }
-    (run_observed(move spec, vars, policy, cancel), .None)
+    (outcome, .None)
 }
 
 pub fn AppEngine.import_openapi(
@@ -221,7 +245,7 @@ pub fn AppEngine.save_collection(eng: AppEngine, collection_name: str) -> Option
     if eng.data_dir == "" {
         return .None
     }
-    let safe = bloodyhttp.persistence.sanitize_filename(collection_name)
+    let safe = bloodyhttp.persistence.safe_storage_stem(collection_name)
     for col in eng.workspace.collections {
         if col.name == collection_name {
             let path = "${eng.data_dir}/collections/${safe}.col.toml"
@@ -241,7 +265,7 @@ pub fn AppEngine.delete_collection_file(eng: AppEngine, collection_name: str) ->
     if eng.data_dir == "" {
         return .None
     }
-    let safe = bloodyhttp.persistence.sanitize_filename(collection_name)
+    let safe = bloodyhttp.persistence.safe_storage_stem(collection_name)
     let path = "${eng.data_dir}/collections/${safe}.col.toml"
     try {
         if std.sys.Fs.exists(path)? {
@@ -257,7 +281,7 @@ pub fn AppEngine.save_environment(eng: AppEngine, env_name: str) -> Option<str> 
     if eng.data_dir == "" {
         return .None
     }
-    let safe = bloodyhttp.persistence.sanitize_filename(env_name)
+    let safe = bloodyhttp.persistence.safe_storage_stem(env_name)
     for env in eng.workspace.environments {
         if env.name == env_name {
             let path = "${eng.data_dir}/environments/${safe}.env.toml"
