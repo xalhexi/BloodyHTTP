@@ -131,15 +131,41 @@ priv fn replace_exact_str(haystack: str, needle: str, replacement: str) -> str {
     (out.to_str() ?? haystack).clone()
 }
 
-/// Redacts all non-empty `secret: true` variable values from `text`.
+/// Redacts all non-empty `secret: true` variable values from `text`,
+/// including raw, RFC 3986 percent-encoded, and Standard Base64 forms.
 pub fn redact_secret_values(text: str, vars: [VariableEntry]) -> str {
     let cur = text.clone()
     for entry in vars {
         if entry.secret && entry.value != "" {
             cur = replace_exact_str(cur, entry.value, "[REDACTED]")
+            let pct = percent_encode_component(entry.value)
+            if pct != "" && pct != entry.value {
+                cur = replace_exact_str(cur, pct, "[REDACTED]")
+            }
+            let b64 = std.enc.base64_str(std.bytes.of_str(entry.value).view_of(), .Standard)
+            if b64 != "" && b64 != entry.value {
+                cur = replace_exact_str(cur, b64, "[REDACTED]")
+            }
         }
     }
     cur
+}
+
+/// Redacts a resolved `AuthSpec.Basic` credential pair (both Base64 and `user:pass` forms)
+/// from diagnostic text.
+pub fn redact_auth_secrets(text: str, auth: AuthSpec) -> str {
+    match auth {
+        .Basic { username, password } => {
+            let raw = "${username}:${password}"
+            if raw == ":" {
+                return text.clone()
+            }
+            let encoded = std.enc.base64_str(std.bytes.of_str(raw).view_of(), .Standard)
+            let cur = replace_exact_str(text, encoded, "[REDACTED]")
+            replace_exact_str(cur, raw, "[REDACTED]")
+        }
+        _ => text.clone(),
+    }
 }
 
 /// Appends enabled query parameters to `base_url`.

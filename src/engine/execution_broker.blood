@@ -196,12 +196,22 @@ pub fn ExecutionBroker.plan_request(
     }
 }
 
+priv fn redact_broker_error(
+    msg: str,
+    vars: [bloodyhttp.core.VariableEntry],
+    auth: bloodyhttp.core.AuthSpec,
+) -> str {
+    let no_auth = bloodyhttp.core.redact_auth_secrets(msg, auth)
+    bloodyhttp.core.redact_secret_values(no_auth, vars)
+}
+
 /// Single trusted execution boundary:
 /// 1. Plan & normalize request (secret-safe: no secret values in `ExecutionPlan`)
 /// 2. Evaluate deterministic PDP (`evaluate_execution_policy`)
 /// 3. Enforce PEP (`enforce_execution_decision`) — fail closed before secret substitution or transport
-/// 4. Resolve secret variables internally & dispatch through `bloodyhttp.transport.execute_http_observed`
-/// 5. Redact any secret values from returned diagnostic errors
+/// 4. Resolve secret variables internally, revalidate resolved body size & destination
+/// 5. Dispatch through `bloodyhttp.transport.execute_http_observed`
+/// 6. Redact any secret values (raw, percent-encoded, Base64, Basic auth) from returned diagnostics
 pub fn ExecutionBroker.execute(
     move req: BrokerRequest,
     policy: bloodyhttp.security.ExecutionPolicy,
@@ -242,6 +252,63 @@ pub fn ExecutionBroker.execute(
 
     // Secret variables are resolved only here, inside the authorized execution boundary.
     let wire_spec = bloodyhttp.core.resolve_request_vars(move req.spec, req.vars.view_of())
+    let wire_auth = wire_spec.auth.clone()
+
+    // Enforce ExecutionPolicy.max_request_bytes on the actual resolved outgoing body.
+    let (_, resolved_body_bytes) = body_metadata(wire_spec.body)
+    if resolved_body_bytes > policy.max_request_bytes {
+        return BrokerOutcome {
+            outcome: .Failed(.RequestFailed {
+                id: req_id,
+                error: "execution denied (SEC-BODY-01): resolved request body (${resolved_body_bytes} bytes) exceeds limit (${policy.max_request_bytes} bytes)",
+            }),
+            plan: .Some(plan),
+            decision: .Some(decision),
+        }
+    }
+
+    // Revalidate the actual resolved destination URL against SecurityPolicy and allowed_origins.
+    let actual_url = bloodyhttp.core.build_url_with_params(wire_spec.url, wire_spec.params.view_of())
+    match bloodyhttp.security.validate_request_url(actual_url, policy.security_policy) {
+        .Some(reason) => {
+            let safe_reason = redact_broker_error(reason, req.vars.view_of(), wire_auth)
+            return BrokerOutcome {
+                outcome: .Failed(.RequestFailed {
+                    id: req_id,
+                    error: "execution denied (SEC-URL-01): ${safe_reason}",
+                }),
+                plan: .Some(plan),
+                decision: .Some(decision),
+            }
+        }
+        .None => {}
+    }
+    let actual_origin = match bloodyhttp.security.CanonicalOrigin.from_url(actual_url) {
+        .Some(o) => o,
+        .None => {
+            return BrokerOutcome {
+                outcome: .Failed(.RequestFailed {
+                    id: req_id,
+                    error: "execution denied (SEC-URL-01): resolved destination URL has no valid origin",
+                }),
+                plan: .Some(plan),
+                decision: .Some(decision),
+            }
+        }
+    }
+    if policy.allowed_origins.len() > 0u64 {
+        if !bloodyhttp.security.origin_in_allowlist(actual_origin.to_str(), policy.allowed_origins.view_of()) {
+            return BrokerOutcome {
+                outcome: .Failed(.RequestFailed {
+                    id: req_id,
+                    error: "execution denied (POL-ORIGIN-01): resolved destination origin is not in the policy allowlist",
+                }),
+                plan: .Some(plan),
+                decision: .Some(decision),
+            }
+        }
+    }
+
     let outcome = try {
         let observed = bloodyhttp.transport.execute_http_observed(
             wire_spec,
@@ -263,15 +330,15 @@ pub fn ExecutionBroker.execute(
             ObservedOutcome.Cancelled(.RequestCancelled { id: req_id })
         }
         bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
-            let safe_msg = bloodyhttp.core.redact_secret_values(msg, req.vars.view_of())
+            let safe_msg = redact_broker_error(msg, req.vars.view_of(), wire_auth)
             ObservedOutcome.Failed(.RequestFailed { id: req_id, error: safe_msg })
         }
         bloodyhttp.transport.TransportError.Http(msg) => {
-            let safe_msg = bloodyhttp.core.redact_secret_values(msg, req.vars.view_of())
+            let safe_msg = redact_broker_error(msg, req.vars.view_of(), wire_auth)
             ObservedOutcome.Failed(.RequestFailed { id: req_id, error: safe_msg })
         }
         bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
-            let safe_msg = bloodyhttp.core.redact_secret_values(msg, req.vars.view_of())
+            let safe_msg = redact_broker_error(msg, req.vars.view_of(), wire_auth)
             ObservedOutcome.Failed(.RequestFailed { id: req_id, error: safe_msg })
         }
     }

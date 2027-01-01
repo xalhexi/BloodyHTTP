@@ -431,3 +431,208 @@ test "architectural boundary: frontends do not bypass ExecutionBroker or spoof p
         }
     }
 }
+
+test "ExecutionBroker enforces max_request_bytes after variable substitution for secret and non-secret bodies" {
+    let small_pol = bloodyhttp.security.ExecutionPolicy {
+        max_request_bytes: 16u64,
+        ..bloodyhttp.security.ExecutionPolicy.strict()
+    }
+    let plain_val = "PLAIN-EXPANDED-PAYLOAD-EXCEEDS-16"
+    let secret_val = "SECRET-EXPANDED-PAYLOAD-EXCEEDS-16"
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/upload", 200u16, "{}")
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        // 1. Non-secret placeholder ("{{p}}" = 5 bytes) expands past 16 bytes
+        let req_plain = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec {
+                method: .Post,
+                body: .Text { content_type: "text/plain", body: "{{p}}" },
+                ..bloodyhttp.core.RequestSpec.get("r_post_plain", "https://api.example.com/upload")
+            },
+            vars: [bloodyhttp.core.VariableEntry { key: "p", value: plain_val.clone(), secret: false }],
+        }
+        let res_plain = ExecutionBroker.execute(move req_plain, small_pol.clone(), src.token())
+        match res_plain.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => assert std.text.contains(error, "SEC-BODY-01"),
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        // 2. Secret placeholder ("{{s}}" = 5 bytes) expands past 16 bytes without leaking secret
+        let req_secret = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec {
+                method: .Post,
+                body: .Text { content_type: "text/plain", body: "{{s}}" },
+                ..bloodyhttp.core.RequestSpec.get("r_post_sec", "https://api.example.com/upload")
+            },
+            vars: [bloodyhttp.core.VariableEntry { key: "s", value: secret_val.clone(), secret: true }],
+        }
+        let res_secret = ExecutionBroker.execute(move req_secret, small_pol, src.token())
+        match res_secret.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => {
+                    assert std.text.contains(error, "SEC-BODY-01")
+                    assert !std.text.contains(error, secret_val)
+                }
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "ExecutionBroker revalidates secret hostname destinations after Permit without leaking resolved URL" {
+    let allow_pol = bloodyhttp.security.ExecutionPolicy {
+        allowed_origins: ["https://api.example.com"],
+        ..bloodyhttp.security.ExecutionPolicy.strict()
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/v1/data", 200u16, r#"{"ok":true}"#)
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        // 1. Secret hostname resolves to allowed origin
+        let req_ok = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec.get("r_host_ok", "https://{{secret_host}}/v1/data"),
+            vars: [bloodyhttp.core.VariableEntry { key: "secret_host", value: "api.example.com", secret: true }],
+        }
+        let res_ok = ExecutionBroker.execute(move req_ok, allow_pol.clone(), src.token())
+        match res_ok.outcome {
+            .Completed { summary, .. } => assert summary.status == 200u16,
+            _ => assert false,
+        }
+        match res_ok.plan {
+            .Some(p) => {
+                assert bloodyhttp.core.contains_ascii_ci(p.canonical_url, "__SECRET_secret_host__")
+                assert !std.text.contains(p.canonical_url, "api.example.com")
+            }
+            .None => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+
+        // 2. Secret hostname resolves to disallowed origin -> blocked before transport
+        let req_disallowed = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec.get("r_host_bad", "https://{{secret_host}}/v1/data"),
+            vars: [bloodyhttp.core.VariableEntry { key: "secret_host", value: "evil.example.com", secret: true }],
+        }
+        let res_disallowed = ExecutionBroker.execute(move req_disallowed, allow_pol, src.token())
+        match res_disallowed.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => {
+                    assert std.text.contains(error, "POL-ORIGIN-01")
+                    assert !std.text.contains(error, "evil.example.com")
+                }
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match res_disallowed.plan {
+            .Some(p) => assert !std.text.contains(p.canonical_url, "evil.example.com"),
+            .None => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+
+        // 3. Secret hostname resolves to private/loopback IP -> blocked before transport
+        let req_loopback = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec.get("r_host_ssrf", "http://{{secret_host}}/v1/data"),
+            vars: [bloodyhttp.core.VariableEntry { key: "secret_host", value: "127.0.0.1", secret: true }],
+        }
+        let res_loopback = ExecutionBroker.execute(
+            move req_loopback,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res_loopback.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => {
+                    assert std.text.contains(error, "SEC-URL-01")
+                    assert !std.text.contains(error, "127.0.0.1")
+                }
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}
+
+test "secret redaction covers URL-encoded, Base64, Basic auth, and InvalidHeader transport error surfaces" {
+    let url_secret = "sec ret/1+2=3&x"
+    let pct_secret = bloodyhttp.core.percent_encode_component(url_secret)
+    let b64_secret = std.enc.base64_str(std.bytes.of_str(url_secret).view_of(), .Standard)
+    let vars: Vec<bloodyhttp.core.VariableEntry> = [
+        bloodyhttp.core.VariableEntry { key: "q_sec", value: url_secret.clone(), secret: true },
+        bloodyhttp.core.VariableEntry { key: "basic_pass", value: "p@ss:word\r\ninj", secret: true },
+    ]
+
+    let leaked_url_err = "request failed for https://api.example.com/v1?tok=${pct_secret}&b=${b64_secret}"
+    let redacted_url_err = bloodyhttp.core.redact_secret_values(leaked_url_err, vars.view_of())
+    assert !std.text.contains(redacted_url_err, url_secret)
+    assert !std.text.contains(redacted_url_err, pct_secret)
+    assert !std.text.contains(redacted_url_err, b64_secret)
+
+    let basic_auth = bloodyhttp.core.AuthSpec.Basic { username: "alice", password: "p@ss:word\r\ninj" }
+    let basic_raw = "alice:p@ss:word\r\ninj"
+    let basic_b64 = std.enc.base64_str(std.bytes.of_str(basic_raw).view_of(), .Standard)
+    let leaked_auth_err = "header Authorization: Basic ${basic_b64} (${basic_raw}) rejected"
+    let redacted_auth_err = bloodyhttp.core.redact_auth_secrets(leaked_auth_err, basic_auth)
+    assert !std.text.contains(redacted_auth_err, basic_b64)
+    assert !std.text.contains(redacted_auth_err, basic_raw)
+
+    // End-to-end InvalidHeader error path through ExecutionBroker with Basic auth secret
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let req_bad_hdr = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec: bloodyhttp.core.RequestSpec {
+                auth: .Basic { username: "alice", password: "{{basic_pass}}" },
+                headers: [bloodyhttp.core.KeyValue.new("X-Test", "{{basic_pass}}")],
+                ..bloodyhttp.core.RequestSpec.get("r_hdr_err", "https://api.example.com/v1")
+            },
+            vars,
+        }
+        let res_err = ExecutionBroker.execute(
+            move req_bad_hdr,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res_err.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => {
+                    assert !std.text.contains(error, "p@ss:word")
+                    assert !std.text.contains(error, basic_b64)
+                }
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}

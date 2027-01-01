@@ -350,7 +350,7 @@ priv fn is_write_method(m: bloodyhttp.core.HttpMethod) -> bool {
     }
 }
 
-priv fn origin_in_allowlist(origin_str: str, allowlist: [str]) -> bool {
+pub fn origin_in_allowlist(origin_str: str, allowlist: [str]) -> bool {
     for allowed in allowlist {
         match CanonicalOrigin.from_url(allowed) {
             .Some(parsed) => {
@@ -489,7 +489,12 @@ pub fn evaluate_execution_policy(
     }
 
     // 3. Explicit origin allowlist (when configured, fail closed).
-    if policy.allowed_origins.len() > 0u64 {
+    // When the hostname contains a masked secret placeholder (`__SECRET_...__`),
+    // `ExecutionBroker.execute` enforces `allowed_origins` against the resolved destination
+    // immediately after secret substitution and before transport.
+    if policy.allowed_origins.len() > 0u64
+        && !bloodyhttp.core.contains_ascii_ci(plan.origin.host, "__SECRET_")
+    {
         let origin_str = plan.origin.to_str()
         if !origin_in_allowlist(origin_str, policy.allowed_origins.view_of()) {
             return ExecutionDecision {
