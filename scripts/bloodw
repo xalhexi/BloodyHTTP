@@ -1,8 +1,112 @@
 #!/usr/bin/env bash
 set -euo pipefail
-BLOOD_BIN="/data/.blood/toolchains/v0.0.29/blood"
-if [ ! -x "$BLOOD_BIN" ]; then
-  echo "error: pinned Blood v0.0.29 not found at $BLOOD_BIN" >&2
-  exit 1
-fi
-exec "$BLOOD_BIN" "$@"
+
+REQUIRED_VERSION="0.0.29"
+
+validate_blood_bin() {
+  local bin_path="$1"
+  local source_label="$2"
+  if [ ! -e "$bin_path" ]; then
+    echo "error: ${source_label} '$bin_path' does not exist" >&2
+    return 1
+  fi
+  if [ -d "$bin_path" ]; then
+    echo "error: ${source_label} '$bin_path' is a directory, not an executable file" >&2
+    return 1
+  fi
+  if [ ! -f "$bin_path" ] || [ ! -x "$bin_path" ]; then
+    echo "error: ${source_label} '$bin_path' is not an executable file" >&2
+    return 1
+  fi
+
+  local ver_out=""
+  if ! ver_out="$("$bin_path" --version 2>/dev/null)"; then
+    echo "error: ${source_label} '$bin_path' failed to report its version (--version exited non-zero)" >&2
+    return 1
+  fi
+  if [ -z "$ver_out" ]; then
+    echo "error: ${source_label} '$bin_path' reported an empty version string" >&2
+    return 1
+  fi
+
+  case "$ver_out" in
+    "blood ${REQUIRED_VERSION}"|"blood ${REQUIRED_VERSION} "*|"blood ${REQUIRED_VERSION}("*)
+      return 0
+      ;;
+    *)
+      echo "error: ${source_label} '$bin_path' reported '$ver_out', but BloodyHTTP requires Blood v${REQUIRED_VERSION}" >&2
+      return 1
+      ;;
+  esac
+}
+
+resolve_blood_bin() {
+  if [ -n "${BLOOD_BIN:-}" ]; then
+    validate_blood_bin "$BLOOD_BIN" "BLOOD_BIN" || return 1
+    printf '%s\n' "$BLOOD_BIN"
+    return 0
+  fi
+
+  local candidate_paths=()
+  local candidate_labels=()
+  if [ -n "${BLOOD_HOME:-}" ]; then
+    candidate_paths+=("${BLOOD_HOME}/toolchains/v${REQUIRED_VERSION}/blood")
+    candidate_labels+=("BLOOD_HOME")
+  fi
+  if [ -n "${HOME:-}" ]; then
+    candidate_paths+=("${HOME}/.blood/toolchains/v${REQUIRED_VERSION}/blood")
+    candidate_labels+=("HOME/.blood")
+  fi
+  local xdg_base="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+  if [ -n "$xdg_base" ] && [ "$xdg_base" != "/.local/share" ]; then
+    candidate_paths+=("${xdg_base}/blood/toolchains/v${REQUIRED_VERSION}/blood")
+    candidate_labels+=("XDG_DATA_HOME")
+  fi
+  candidate_paths+=(
+    "/data/.blood/toolchains/v${REQUIRED_VERSION}/blood"
+    "/opt/blood/toolchains/v${REQUIRED_VERSION}/blood"
+  )
+  candidate_labels+=("/data/.blood" "/opt/blood")
+
+  local last_err=""
+  local i=0
+  while [ "$i" -lt "${#candidate_paths[@]}" ]; do
+    local p="${candidate_paths[$i]}"
+    local lbl="${candidate_labels[$i]}"
+    if [ -e "$p" ]; then
+      if validate_blood_bin "$p" "$lbl" 2>/tmp/bloodw_err.$$; then
+        rm -f /tmp/bloodw_err.$$
+        printf '%s\n' "$p"
+        return 0
+      else
+        last_err="$(cat /tmp/bloodw_err.$$)"
+        rm -f /tmp/bloodw_err.$$
+      fi
+    fi
+    i=$((i + 1))
+  done
+
+  if command -v blood >/dev/null 2>&1; then
+    local path_bin
+    path_bin="$(command -v blood)"
+    if validate_blood_bin "$path_bin" "PATH" 2>/tmp/bloodw_err.$$; then
+      rm -f /tmp/bloodw_err.$$
+      printf '%s\n' "$path_bin"
+      return 0
+    else
+      last_err="$(cat /tmp/bloodw_err.$$)"
+      rm -f /tmp/bloodw_err.$$
+    fi
+  fi
+
+  if [ -n "$last_err" ]; then
+    printf '%s\n' "$last_err" >&2
+  else
+    echo "error: Blood v${REQUIRED_VERSION} toolchain not found." >&2
+  fi
+  echo "hint: install Blood v${REQUIRED_VERSION} or set BLOOD_BIN=/path/to/blood (or BLOOD_HOME=/path/to/blood-home)" >&2
+  return 1
+}
+
+RESOLVED_BLOOD_BIN="$(resolve_blood_bin)"
+exec "$RESOLVED_BLOOD_BIN" "$@"
