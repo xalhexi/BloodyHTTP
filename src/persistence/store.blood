@@ -198,16 +198,27 @@ pub struct WorkspaceConfig {
     pub active_env: str,
 }
 
+pub fn save_workspace_config(path: str, cfg: WorkspaceConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# BloodyHTTP Workspace\n[workspace]\nname = ")
+    out.push_str(toml.format_toml_string(cfg.name))
+    out.push_str("\nactive_env = ")
+    out.push_str(toml.format_toml_string(cfg.active_env))
+    out.push_str("\n")
+    let text = out.view_of().to_str() ?? ""
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
 pub fn load_workspace_config(path: str) -> WorkspaceConfig needs { std.sys.Fs } fails { std.sys.IoError, toml.Error } {
     let raw = std.sys.Fs.read(path)?
     let doc_name = toml.parse_bytes(raw.view_of())?
     let name = match toml.Value.query(move doc_name, "workspace.name")? {
-        .Some(.Str(s)) => s,
+        .Some(.Str { v }) => v,
         _ => "default",
     }
     let doc_env = toml.parse_bytes(raw.view_of())?
     let active_env = match toml.Value.query(move doc_env, "workspace.active_env")? {
-        .Some(.Str(s)) => s,
+        .Some(.Str { v }) => v,
         _ => "dev",
     }
     WorkspaceConfig { name, active_env }

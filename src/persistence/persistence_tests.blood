@@ -254,3 +254,30 @@ test "collection export preserves params, headers, body, auth kind, timeouts whi
     assert r.body is .Json(_)
     assert r.timeout.total_ms == 12_000u64
 }
+
+test "sanitize_filename prevents path traversal and unsafe characters" {
+    let s1 = sanitize_filename("../../etc/passwd")
+    assert !s1.contains("/")
+    assert !s1.contains("\\")
+    assert !s1.contains("..")
+
+    let s2 = sanitize_filename("..")
+    assert s2 == "untitled"
+    let s3 = sanitize_filename(".")
+    assert s3 == "untitled"
+    let s4 = sanitize_filename("   ")
+    assert s4 == "untitled"
+    let s5 = sanitize_filename("My API v1")
+    assert s5 == "My_API_v1"
+}
+
+test "workspace config save and load roundtrip" {
+    provide { std.sys.Host } {
+        let path = "/tmp/bloodyhttp_test_ws_cfg.toml"
+        save_workspace_config(path, WorkspaceConfig { name: "BloodyHTTP", active_env: "staging" })?
+        let loaded = load_workspace_config(path)?
+        assert loaded.name == "BloodyHTTP"
+        assert loaded.active_env == "staging"
+        try { std.sys.Fs.remove(path)? } catch { _ => {} }
+    }
+}

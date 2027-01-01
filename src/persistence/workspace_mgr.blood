@@ -1,5 +1,36 @@
 namespace bloodyhttp.persistence
 
+/// Sanitizes a collection or environment name for safe single-segment filesystem use.
+/// Rejects path separators, traversal (`..`, `.`), and control characters.
+pub fn sanitize_filename(name: str) -> str {
+    let trimmed = name.trim()
+    if trimmed == "" || trimmed == "." || trimmed == ".." {
+        return "untitled"
+    }
+    let raw = std.bytes.of_str(trimmed)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let ch = raw[i]
+        let is_alnum = (ch >= 48u8 && ch <= 57u8)
+            || (ch >= 65u8 && ch <= 90u8)
+            || (ch >= 97u8 && ch <= 122u8)
+        let is_safe_sym = ch == 45u8 || ch == 95u8 || ch == 32u8
+        if is_alnum || is_safe_sym {
+            out.push_byte(if ch == 32u8 { 95u8 } else { ch })
+        } else {
+            out.push_byte(95u8)
+        }
+        i += 1u64
+    }
+    let s = (out.to_str() ?? "").trim()
+    if s == "" || s == "." || s == ".." {
+        "untitled"
+    } else {
+        s.clone()
+    }
+}
+
 pub struct WorkspaceManager {
     pub name: str,
     pub active_env: str,

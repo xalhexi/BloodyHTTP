@@ -9,5 +9,6 @@ Package {
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "toml", source: .Blood },
     ]
 }

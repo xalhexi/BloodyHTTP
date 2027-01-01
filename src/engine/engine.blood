@@ -135,6 +135,69 @@ pub fn AppEngine.execute_http(
     run_observed(move spec, vars.view_of(), eng.policy, cancel)
 }
 
+priv fn try_record_for_worker(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+    history_db_path: str,
+    timestamp_ns: i64,
+) -> Option<ObservedOutcome> needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try {
+        let store = bloodyhttp.persistence.HistoryStore.open(history_db_path)?
+        defer store.close()
+        .Some(run_observed_and_record(
+            move spec,
+            vars,
+            policy,
+            cancel,
+            mut store,
+            timestamp_ns,
+        )?)
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Executes an HTTP request and records redacted history if `history_db_path` is non-empty,
+/// returning both the `ObservedOutcome` and any non-fatal persistence warning message.
+pub fn run_observed_for_worker(
+    move spec: bloodyhttp.core.RequestSpec,
+    vars: [bloodyhttp.core.VariableEntry],
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+    data_dir: str,
+    history_db_path: str,
+    timestamp_ns: i64,
+) -> (ObservedOutcome, Option<str>) needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if history_db_path != "" {
+        let dir_ok = if data_dir != "" {
+            try {
+                std.sys.Fs.make_dir_all(data_dir)?
+                std.sys.Fs.make_dir_all("${data_dir}/collections")?
+                std.sys.Fs.make_dir_all("${data_dir}/environments")?
+                true
+            } catch {
+                _ => false,
+            }
+        } else {
+            true
+        }
+        if !dir_ok {
+            let outcome = run_observed(move spec, vars, policy, cancel)
+            return (outcome, .Some("Warning: failed to initialize data directory for history"))
+        }
+        match try_record_for_worker(spec.clone(), vars, policy, cancel, history_db_path, timestamp_ns) {
+            .Some(outcome) => return (outcome, .None),
+            .None => {
+                let outcome = run_observed(move spec, vars, policy, cancel)
+                return (outcome, .Some("Warning: failed to write request history to SQLite"))
+            }
+        }
+    }
+    (run_observed(move spec, vars, policy, cancel), .None)
+}
+
 pub fn AppEngine.import_openapi(
     mut eng: AppEngine,
     collection_name: str,
@@ -154,23 +217,143 @@ pub fn AppEngine.import_openapi(
     summary
 }
 
-pub fn AppEngine.save_collection(eng: AppEngine, collection_name: str) -> bool needs { std.sys.Fs } {
+pub fn AppEngine.save_collection(eng: AppEngine, collection_name: str) -> Option<str> needs { std.sys.Fs } {
     if eng.data_dir == "" {
-        return false
+        return .None
     }
+    let safe = bloodyhttp.persistence.sanitize_filename(collection_name)
     for col in eng.workspace.collections {
         if col.name == collection_name {
-            let path = "${eng.data_dir}/collections/${collection_name}.col.toml"
+            let path = "${eng.data_dir}/collections/${safe}.col.toml"
             try {
                 eng.ensure_data_dir()?
                 bloodyhttp.persistence.save_collection_toml(path, col)?
-                return true
+                return .None
             } catch {
-                _ => return false,
+                e => return .Some("Failed to save collection '${collection_name}': ${e}"),
             }
         }
     }
-    false
+    .Some("Collection '${collection_name}' not found")
+}
+
+pub fn AppEngine.delete_collection_file(eng: AppEngine, collection_name: str) -> Option<str> needs { std.sys.Fs } {
+    if eng.data_dir == "" {
+        return .None
+    }
+    let safe = bloodyhttp.persistence.sanitize_filename(collection_name)
+    let path = "${eng.data_dir}/collections/${safe}.col.toml"
+    try {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        .None
+    } catch {
+        e => .Some("Failed to delete collection file '${collection_name}': ${e}"),
+    }
+}
+
+pub fn AppEngine.save_environment(eng: AppEngine, env_name: str) -> Option<str> needs { std.sys.Fs } {
+    if eng.data_dir == "" {
+        return .None
+    }
+    let safe = bloodyhttp.persistence.sanitize_filename(env_name)
+    for env in eng.workspace.environments {
+        if env.name == env_name {
+            let path = "${eng.data_dir}/environments/${safe}.env.toml"
+            try {
+                eng.ensure_data_dir()?
+                bloodyhttp.persistence.save_environment_toml(path, env)?
+                return .None
+            } catch {
+                e => return .Some("Failed to save environment '${env_name}': ${e}"),
+            }
+        }
+    }
+    .Some("Environment '${env_name}' not found")
+}
+
+pub fn AppEngine.save_active_env(eng: AppEngine) -> Option<str> needs { std.sys.Fs } {
+    if eng.data_dir == "" {
+        return .None
+    }
+    let path = "${eng.data_dir}/workspace.toml"
+    try {
+        eng.ensure_data_dir()?
+        bloodyhttp.persistence.save_workspace_config(path, bloodyhttp.persistence.WorkspaceConfig {
+            name: eng.workspace.name.clone(),
+            active_env: eng.workspace.active_env.clone(),
+        })?
+        .None
+    } catch {
+        e => .Some("Failed to save active environment: ${e}"),
+    }
+}
+
+pub fn AppEngine.load_workspace(mut eng: AppEngine) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    if eng.data_dir == "" {
+        return errors
+    }
+    try {
+        eng.ensure_data_dir()?
+    } catch {
+        e => {
+            errors.push("Failed to initialize data dir: ${e}")
+            return errors
+        }
+    }
+
+    let ws_path = "${eng.data_dir}/workspace.toml"
+    try {
+        if std.sys.Fs.exists(ws_path)? {
+            let cfg = bloodyhttp.persistence.load_workspace_config(ws_path)?
+            eng.workspace.active_env = cfg.active_env
+        }
+    } catch {
+        std.sys.IoError { .. } => errors.push("Failed to load workspace.toml (I/O error)"),
+        toml.Error { .. } => errors.push("Failed to load workspace.toml (invalid TOML)"),
+    }
+
+    let col_dir = "${eng.data_dir}/collections"
+    try {
+        let entries = std.sys.Fs.list(col_dir)?
+        for entry in entries {
+            if entry.name.ends_with(".col.toml") {
+                let p = "${col_dir}/${entry.name}"
+                try {
+                    let col = bloodyhttp.persistence.load_collection_toml(p)?
+                    eng.workspace.upsert_collection(move col)
+                } catch {
+                    std.sys.IoError { .. } => errors.push("Failed to load ${entry.name} (I/O error)"),
+                    toml.Error { .. } => errors.push("Failed to load ${entry.name} (invalid TOML)"),
+                }
+            }
+        }
+    } catch {
+        e => errors.push("Failed to list collections: ${e}"),
+    }
+
+    let env_dir = "${eng.data_dir}/environments"
+    try {
+        let entries = std.sys.Fs.list(env_dir)?
+        for entry in entries {
+            if entry.name.ends_with(".env.toml") {
+                let p = "${env_dir}/${entry.name}"
+                try {
+                    let env = bloodyhttp.persistence.load_environment_toml(p)?
+                    eng.workspace.upsert_environment(move env)
+                } catch {
+                    std.sys.IoError { .. } => errors.push("Failed to load ${entry.name} (I/O error)"),
+                    toml.Error { .. } => errors.push("Failed to load ${entry.name} (invalid TOML)"),
+                }
+            }
+        }
+    } catch {
+        e => errors.push("Failed to list environments: ${e}"),
+    }
+
+    errors
 }
 
 pub fn AppEngine.load_history_recent(
