@@ -13,5 +13,10 @@
 
 ## ADR-003: Mandatory TLS Security Gate
 - **Date:** 2027-01-01
-- **Context:** Blood `v0.0.29` marks `pkg/tls` and `pkg/tls.awslc` as pre-alpha/unaudited.
-- **Decision:** Use `tls.awslc` (backed by AWS-LC) for Milestone 0 Prototype B, verify cert/hostname rejection against local test fixtures, and never ship an unverified TLS path or disable cert validation.
+- **Context:** Blood `v0.0.29` `share/guide/packages.md` (line 94) explicitly states: *"Provide `crypto.awslc` and `tls.awslc` (`allow_ffi: true`, backed by AWS-LC + Argon2) for real apps, `tls.Disabled` for no TLS, or our in-progress pure-Blood `*.Unaudited` for tests."*
+- **Decision:** Keep production release **BLOCKED** (PR-02 / PR-08) while `src/ui/desktop.blood` and `src/app/main.blood` provide `tls.Unaudited`. Migrate both entrypoints to `tls.awslc.Sys, tls.awslc.Live` and verify cert/hostname/expiry rejection on a standard Ubuntu 24.04 / Zorin OS 18 host where native C FFI linking works. Never ship `tls.Disabled` or disable cert verification.
+
+## ADR-004: Decouple HTTP Execution from History Persistence
+- **Date:** 2027-01-01
+- **Context:** Previously, `run_observed_for_worker` and `AppEngine.execute_http` fell back to re-running `run_observed` if opening or writing SQLite `request_history` failed, risking duplicate non-idempotent requests (e.g., `POST`).
+- **Decision:** Always execute `run_observed` exactly once first, then attempt redacted SQLite persistence only on `.Completed`, surfacing any persistence failure as a non-fatal warning.

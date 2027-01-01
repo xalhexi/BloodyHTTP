@@ -224,3 +224,16 @@
   - `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test` -> `listed=0 picked=60 executed=59 passed=59 failed=0 skipped=0 refused=1` (`bloodyhttp.ui` refused on `wayland_stubs.c` container clang include path).
   - Deterministic local CLI e2e against Python HTTP server: `E2E_OK port=40967 wall_ms=28.75 ttfb_us=2516 total_us=2528 history_rows=1`.
   - `./scripts/package_linux.sh 1.0.0` -> `dist/bloodyhttp-1.0.0-linux-x86_64.tar.gz` (`3.3M`, sha256 `ae0ba309c38d00e03a5fc53f5ff27b0ce51e9ddd1d920302045b5a1dbc856715`).
+
+## 2027-01-01 — Final Production Readiness Audit & PR-01 / PR-02
+- Verified git baseline (`4d027d0`, clean branch synced with `origin/main`).
+- **PR-01 (`VERIFIED`, commit `32d315c`):**
+  - Decoupled HTTP execution from SQLite history persistence in `AppEngine.execute_http` and `run_observed_for_worker` (added `src/engine/engine_tests.blood` proving 1 HTTP call even when `HistoryStore.open("/tmp")` fails).
+  - Added `safe_storage_stem` (`sanitize_filename` + FNV-1a 32-bit hex tag) to prevent collection/environment filename collisions.
+  - Fixed `build_url_with_params` fragment handling and `substitute_vars` unclosed `{{` handling.
+  - Fixed `http_worker_loop` in `src/ui/desktop.blood` to satisfy Blood worker capture rules (`one_ch`), avoid `use_after_move` with `next_ch`, remove `Task.join_ok` after consuming `Task.cancel`, and ignore mismatched `.Cancel { req_id }`.
+  - Verified `./scripts/bloodw check` (`ok: check`) and uncached headless tests (`64/64` passed).
+- **PR-02 (`BLOCKED` on native `tls.awslc` link, test commit `80a997d`):**
+  - Strengthened cross-origin redirect test in `src/transport/transport_tests.blood` to assert `Authorization` and `X-API-Key` are absent from the redirected request recorded by `http.ClientStubCtrl.requests()` (`9/9` uncached transport tests passed).
+  - Confirmed Blood `v0.0.29` `share/guide/packages.md:94` reserves `tls.Unaudited` for tests and mandates `tls.awslc` (`allow_ffi: true`) for real apps.
+  - Updated `ROADMAP.md`, `TASKS.md`, `DECISIONS.md`, `SECURITY.md`, `CHANGELOG.md`, and `WORKLOG.md` to reflect honest production-readiness statuses (`BLOCKED` on Ubuntu 24.04 / Zorin OS 18 host for PR-02 `tls.awslc`, PR-03 GUI launch, PR-06 desktop benchmarks, PR-07 `.deb`/`AppImage` install, and PR-08 release gate).

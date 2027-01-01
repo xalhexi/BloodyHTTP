@@ -16,9 +16,10 @@
 3. **Size Limits & Resource Cleanup:**
    - Request and response bodies are bounded to `16 MiB` (`16,777,216` bytes).
    - `http.BodyHandle.close_quiet` and `WsLiveConn.close` release sockets on completion, error, and cancellation.
-4. **TLS Status:**
+4. **TLS Status (`BLOCKED` for public production release):**
    - Certificate verification is enabled by default via system trust roots (`std.sys.TlsRoots`).
-   - Currently wired with `tls.Unaudited` (pure-Blood TLS 1.3); no `tls.Disabled` or `verify_cert: false` bypass exists anywhere in `src/`.
+   - Currently wired with `tls.Unaudited` in `src/ui/desktop.blood:1624` and `src/app/main.blood:490`; no `tls.Disabled` or `verify_cert: false` bypass exists anywhere in `src/`.
+   - Blood `v0.0.29` `share/guide/packages.md` (line 94) explicitly documents `tls.Unaudited` as intended for **tests** and `tls.awslc` (`allow_ffi: true`) for **real apps**. Production release remains `BLOCKED` until `tls.awslc` is linked and verified on a standard Ubuntu 24.04 / Zorin OS 18 host.
 
 ## Credentials, History & Exports
 
