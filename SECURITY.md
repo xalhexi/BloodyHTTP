@@ -34,7 +34,10 @@
 
 5. **Execution Broker & Policy Enforcement (`src/security/execution_policy.blood`, `src/engine/execution_broker.blood`):**
    - Typed `ExecutionPrincipal`, `ExecutionIntent`, `ExecutionPlan`, `ExecutionDecision`, and `ExecutionPolicy`.
-   - Deterministic PDP (`evaluate_execution_policy`) and fail-closed PEP (`enforce_execution_decision`) enforce URL/network rules, origin allowlists, and agent write-method approval gates before `bloodyhttp.transport` is invoked.
+   - Deterministic PDP (`evaluate_execution_policy`) and fail-closed PEP (`enforce_execution_decision`) enforce principal invariants, plan integrity, URL/network rules, body size limits (`SEC-BODY-01`), origin allowlists, and agent write-method approval gates before `bloodyhttp.transport` is invoked.
+   - **Secret-safe plans:** `ExecutionPlan` never contains `secret: true` variable values (`substitute_non_secret_vars` masks them as `__SECRET_<name>__`; headers/auth are represented by names/kinds only). Secret substitution (`resolve_request_vars`) happens only inside `ExecutionBroker.execute` after `Permit`, and diagnostic errors/history URLs redact secret values.
+   - **Principal trust boundary limitation:** In this milestone, `ExecutionPrincipal` is a process-internal trust-boundary tag (frontends are statically prevented from calling `run_observed_for_principal` or constructing agent principals). It does **not** authenticate OS users or isolate same-user OS processes.
+   - **Plan fingerprint limitation:** `compute_plan_fingerprint` uses `std.crypto.sha256` over normalized plan, header, auth-kind, secret-var-name, body, and policy-permission attributes. Upstream Blood `v0.0.29` marks `std.crypto` as **unaudited** (`share/guide/packages.md`); approval grants (`ExecutionGrant`) remain unimplemented until Step 6.
    - CLI (`src/app/`) and Desktop (`src/ui/`) both route HTTP execution through `bloodyhttp.engine` (`ExecutionBroker`), verified by `scripts/check_architecture.sh` and `broker_tests.blood`.
 
 ## Credentials, History & Exports

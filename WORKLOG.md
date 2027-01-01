@@ -282,3 +282,10 @@
   - Added `src/engine/execution_broker.blood` (`ExecutionBroker`, `BrokerRequest`, `BrokerOutcome`, `BrokerPlanError`) and routed `src/engine/engine.blood` + `src/app/main.blood` through `ExecutionBroker`.
   - Added `src/engine/broker_tests.blood` and `scripts/check_architecture.sh`.
   - Verified: `./scripts/check_architecture.sh` (`ok`), `./scripts/bloodw check` (`ok: check`), uncached headless suite (`92/92` passed).
+
+## 2027-01-01 — Pre-merge security hardening (PR #4 & PR #5)
+- **PR #4 (`scripts/bloodw`, `scripts/test_bloodw.sh`):** Validated Blood `v0.0.29` via `--version` for every discovery source (`BLOOD_BIN`, `BLOOD_HOME`, `~/.blood`, `XDG_DATA_HOME`, `/data/.blood`, `/opt/blood`, `PATH`), rejecting directories, missing files, wrong versions, and failing `--version` commands.
+- **PR #5 (`variables.blood`, `test_lab.blood`, `execution_policy.blood`, `execution_broker.blood`, `engine.blood`, `broker_tests.blood`, `check_architecture.sh`):**
+  - Made `ExecutionPlan` secret-safe (`substitute_non_secret_vars` masks `secret: true` vars as `__SECRET_<name>__`; headers/auth recorded by names/kinds only; secret resolution occurs only inside `ExecutionBroker.execute` after `Permit`; errors and history URLs redact secret values).
+  - Expanded `check_architecture.sh` and `broker_tests.blood` to forbid frontend principal spoofing (`run_observed_for_principal`, `ExecutionPrincipal.*`).
+  - Upgraded `compute_plan_fingerprint` to `std.crypto.sha256` over normalized plan/header/auth/secret/body/policy attributes, explicitly documenting that `std.crypto` is unaudited in Blood `v0.0.29` and approval grants remain unimplemented.

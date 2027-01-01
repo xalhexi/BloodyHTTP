@@ -59,7 +59,10 @@ pub fn run_observed_and_record(
     timestamp_ns: i64,
 ) -> ObservedOutcome needs { http.Client, std.tasks.Tasks, std.sys.Fs } fails { bsqlite.Error } {
     let method_str = spec.method.to_str()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let resolved_url = bloodyhttp.core.redact_secret_values(
+        bloodyhttp.core.substitute_non_secret_vars(spec.url, vars),
+        vars,
+    )
     let req_headers = spec.headers.clone()
     let outcome = run_observed(move spec, vars, policy, cancel)
     match outcome {
@@ -119,7 +122,10 @@ pub fn AppEngine.execute_http(
 ) -> ObservedOutcome needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let vars = eng.workspace.active_variables()
     let method_str = spec.method.to_str()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars.view_of())
+    let resolved_url = bloodyhttp.core.redact_secret_values(
+        bloodyhttp.core.substitute_non_secret_vars(spec.url, vars.view_of()),
+        vars.view_of(),
+    )
     let req_headers = spec.headers.clone()
     let req = BrokerRequest {
         principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
@@ -211,7 +217,10 @@ pub fn run_observed_for_worker(
     timestamp_ns: i64,
 ) -> (ObservedOutcome, Option<str>) needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let method_str = spec.method.to_str()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
+    let resolved_url = bloodyhttp.core.redact_secret_values(
+        bloodyhttp.core.substitute_non_secret_vars(spec.url, vars),
+        vars,
+    )
     let req_headers = spec.headers.clone()
     let outcome = run_observed_for_principal(
         move spec,

@@ -5,8 +5,8 @@ test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write app
     let agent = bloodyhttp.security.ExecutionPrincipal.local_agent("agent-1")
 
     let spec_get = bloodyhttp.core.RequestSpec.get("r1", "https://api.example.com:443/v1/items")
-    let (_, plan_get) = ExecutionBroker.plan_request(
-        move spec_get,
+    let plan_get = ExecutionBroker.plan_request(
+        spec_get,
         [],
         cli,
         "ws",
@@ -14,6 +14,7 @@ test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write app
         bloodyhttp.security.ExecutionPolicy.strict(),
     )?
     assert plan_get.origin.to_str() == "https://api.example.com"
+    assert std.bytes.of_str(plan_get.fingerprint).len() == 64u64
     let dec_get = bloodyhttp.security.evaluate_execution_policy(
         plan_get,
         bloodyhttp.security.ExecutionPolicy.strict(),
@@ -23,8 +24,8 @@ test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write app
 
     // Private IP blocked in strict mode (SEC-URL-01)
     let spec_priv = bloodyhttp.core.RequestSpec.get("r2", "http://127.0.0.1:8080/admin")
-    let (_, plan_priv) = ExecutionBroker.plan_request(
-        move spec_priv,
+    let plan_priv = ExecutionBroker.plan_request(
+        spec_priv,
         [],
         bloodyhttp.security.ExecutionPrincipal.cli_user(),
         "ws",
@@ -57,8 +58,8 @@ test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write app
         body: .Json(r#"{"x":1}"#),
         ..bloodyhttp.core.RequestSpec.get("r3", "https://api.example.com/v1/items")
     }
-    let (_, plan_post) = ExecutionBroker.plan_request(
-        move spec_post,
+    let plan_post = ExecutionBroker.plan_request(
+        spec_post,
         [],
         agent,
         "ws",
@@ -88,8 +89,8 @@ test "ExecutionPolicy PDP evaluates permit, deny, allowlist, and agent write app
 test "PEP fails closed on decision fingerprint or policy version mismatch" {
     let spec = bloodyhttp.core.RequestSpec.get("r1", "https://api.example.com/v1/health")
     let pol = bloodyhttp.security.ExecutionPolicy.strict()
-    let (_, plan) = ExecutionBroker.plan_request(
-        move spec,
+    let plan = ExecutionBroker.plan_request(
+        spec,
         [],
         bloodyhttp.security.ExecutionPrincipal.cli_user(),
         "ws",
@@ -194,8 +195,8 @@ test "ExecutionPolicy PDP blocks oversized body, invalid/forged principals, and 
         max_request_bytes: 4u64,
         ..bloodyhttp.security.ExecutionPolicy.strict()
     }
-    let (_, plan_size) = ExecutionBroker.plan_request(
-        move spec_post,
+    let plan_size = ExecutionBroker.plan_request(
+        spec_post,
         [],
         cli,
         "ws",
@@ -212,7 +213,7 @@ test "ExecutionPolicy PDP blocks oversized body, invalid/forged principals, and 
         kind: .LocalAgentProfile,
         trusted_local_session: false,
     }
-    let (_, plan_empty_id) = ExecutionBroker.plan_request(
+    let plan_empty_id = ExecutionBroker.plan_request(
         bloodyhttp.core.RequestSpec.get("r_emp", "https://api.example.com/v1"),
         [],
         empty_principal,
@@ -233,7 +234,7 @@ test "ExecutionPolicy PDP blocks oversized body, invalid/forged principals, and 
         kind: .McpClientProfile,
         trusted_local_session: true,
     }
-    let (_, plan_forged) = ExecutionBroker.plan_request(
+    let plan_forged = ExecutionBroker.plan_request(
         bloodyhttp.core.RequestSpec.get("r_forg", "https://api.example.com/v1"),
         [],
         forged_principal,
@@ -248,8 +249,8 @@ test "ExecutionPolicy PDP blocks oversized body, invalid/forged principals, and 
     assert dec_forged.outcome == .Deny
     assert dec_forged.rule_id == "SEC-PRINCIPAL-01"
 
-    // Tampered ExecutionPlan fingerprint / origin rejected by PDP (SEC-PLAN-01 / SEC-PLAN-02)
-    let (_, valid_plan) = ExecutionBroker.plan_request(
+    // Tampered ExecutionPlan fingerprint / origin / header_names rejected by PDP (SEC-PLAN-01 / SEC-PLAN-02)
+    let valid_plan = ExecutionBroker.plan_request(
         bloodyhttp.core.RequestSpec.get("r_ok", "https://api.example.com/v1"),
         [],
         bloodyhttp.security.ExecutionPrincipal.cli_user(),
@@ -280,29 +281,119 @@ test "ExecutionPolicy PDP blocks oversized body, invalid/forged principals, and 
     assert dec_plan_orig.rule_id == "SEC-PLAN-02"
 }
 
-test "ExecutionBroker.plan_request bakes params and vars into canonical_url" {
-    let spec = bloodyhttp.core.RequestSpec {
-        params: [bloodyhttp.core.KeyValue.new("q", "{{term}}")],
-        ..bloodyhttp.core.RequestSpec.get("r_q", "https://{{host}}/search")
-    }
-    let vars = [
+test "ExecutionBroker keeps secrets out of ExecutionPlan while transmitting them on wire" {
+    let canary_url = "CANARY-URL-SECRET-9f8e"
+    let canary_hdr = "CANARY-HDR-SECRET-7a6b"
+    let canary_auth = "CANARY-AUTH-SECRET-5c4d"
+    let canary_body = "CANARY-BODY-SECRET-3e2f"
+
+    let vars: Vec<bloodyhttp.core.VariableEntry> = [
         bloodyhttp.core.VariableEntry { key: "host", value: "api.example.com", secret: false },
-        bloodyhttp.core.VariableEntry { key: "term", value: "blood", secret: false },
+        bloodyhttp.core.VariableEntry { key: "url_sec", value: canary_url.clone(), secret: true },
+        bloodyhttp.core.VariableEntry { key: "hdr_sec", value: canary_hdr.clone(), secret: true },
+        bloodyhttp.core.VariableEntry { key: "auth_sec", value: canary_auth.clone(), secret: true },
+        bloodyhttp.core.VariableEntry { key: "body_sec", value: canary_body.clone(), secret: true },
     ]
-    let (resolved_spec, plan) = ExecutionBroker.plan_request(
-        move spec,
-        vars,
-        bloodyhttp.security.ExecutionPrincipal.cli_user(),
-        "ws",
-        "col",
-        bloodyhttp.security.ExecutionPolicy.strict(),
-    )?
-    assert plan.canonical_url == "https://api.example.com/search?q=blood"
-    assert resolved_spec.url == "https://api.example.com/search?q=blood"
-    assert resolved_spec.params.len() == 0u64
+    let spec = bloodyhttp.core.RequestSpec {
+        method: .Post,
+        params: [bloodyhttp.core.KeyValue.new("token", "{{url_sec}}")],
+        headers: [bloodyhttp.core.KeyValue.new("X-Custom-Secret", "{{hdr_sec}}")],
+        auth: .Bearer("{{auth_sec}}"),
+        body: .Json("{\"secret\":\"{{body_sec}}\"}"),
+        ..bloodyhttp.core.RequestSpec.get("r_canary", "https://{{host}}/v1/submit")
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/submit", 200u16, r#"{"accepted":true}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let req = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec,
+            vars,
+        }
+        let res = ExecutionBroker.execute(
+            move req,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res.outcome {
+            .Completed { summary, .. } => assert summary.status == 200u16,
+            _ => assert false,
+        }
+
+        // ExecutionPlan & ExecutionDecision must NEVER contain any canary secret value
+        match res.plan {
+            .Some(p) => {
+                assert !std.text.contains(p.canonical_url, canary_url)
+                assert std.text.contains(p.canonical_url, "__SECRET_url_sec__")
+                assert p.auth_kind == "bearer"
+                assert p.secret_var_names.len() == 4u64
+            }
+            .None => assert false,
+        }
+        match res.decision {
+            .Some(d) => {
+                assert !std.text.contains(d.reason, canary_url)
+                assert !std.text.contains(d.reason, canary_auth)
+            }
+            .None => assert false,
+        }
+
+        // Actual wire request transmitted by http.Client DOES contain resolved secrets
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1u64
+        assert std.text.contains(sent[0].url, canary_url)
+        assert (sent[0].headers.get("X-Custom-Secret") ?? "") == canary_hdr
+        assert (sent[0].headers.get("Authorization") ?? "") == "Bearer ${canary_auth}"
+    }
 }
 
-test "architectural boundary: frontends do not bypass ExecutionBroker" {
+test "ExecutionBroker redacts canary secrets from denial and error diagnostics" {
+    let canary = "CANARY-DENY-SECRET-1122"
+    let vars: Vec<bloodyhttp.core.VariableEntry> = [
+        bloodyhttp.core.VariableEntry { key: "tok", value: canary.clone(), secret: true },
+    ]
+    let spec = bloodyhttp.core.RequestSpec {
+        params: [bloodyhttp.core.KeyValue.new("k", "{{tok}}")],
+        ..bloodyhttp.core.RequestSpec.get("r_deny_sec", "http://127.0.0.1/private")
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let req = BrokerRequest {
+            principal: bloodyhttp.security.ExecutionPrincipal.cli_user(),
+            workspace_name: "ws",
+            collection_name: "col",
+            spec,
+            vars,
+        }
+        let res = ExecutionBroker.execute(
+            move req,
+            bloodyhttp.security.ExecutionPolicy.strict(),
+            src.token(),
+        )
+        match res.outcome {
+            .Failed(ev) => match ev {
+                .RequestFailed { error, .. } => assert !std.text.contains(error, canary),
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match res.plan {
+            .Some(p) => assert !std.text.contains(p.canonical_url, canary),
+            .None => assert false,
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "architectural boundary: frontends do not bypass ExecutionBroker or spoof principals" {
     provide { std.sys.Host } {
         let forbidden = [
             "bloodyhttp.transport.execute_http",
@@ -320,6 +411,10 @@ test "architectural boundary: frontends do not bypass ExecutionBroker" {
             "http.H2Conn.",
             "http.H2Socket.",
             "http.h3.",
+            "run_observed_for_principal",
+            "ExecutionPrincipal.local_agent",
+            "ExecutionPrincipal.mcp_client",
+            "ExecutionPrincipal {",
         ]
         let frontend_files = [
             "src/app/main.blood",

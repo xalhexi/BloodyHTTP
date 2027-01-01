@@ -213,6 +213,8 @@ pub struct ExecutionIntent {
 }
 
 /// Immutable normalized execution plan produced by the request planner.
+/// Never contains resolved secret values (`canonical_url` uses `__SECRET_<name>__`
+/// markers for any `secret: true` variable; headers/auth are represented by names/kinds only).
 pub struct ExecutionPlan {
     pub request_id: str,
     pub workspace_name: str,
@@ -221,30 +223,67 @@ pub struct ExecutionPlan {
     pub method: bloodyhttp.core.HttpMethod,
     pub canonical_url: str,
     pub origin: CanonicalOrigin,
+    pub header_names: Vec<str>,
+    pub auth_kind: str,
+    pub secret_var_names: Vec<str>,
     pub has_body: bool,
     pub body_size_bytes: u64,
+    pub max_request_bytes: u64,
     pub max_response_bytes: u64,
     pub fingerprint: str,
     pub policy_version: u32,
 }
 
-/// Deterministic FNV-1a 32-bit fingerprint (masked in u64 to avoid overflow) over normalized plan fields.
+priv fn hex_lower_nibble(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+priv fn bytes32_to_hex(digest: [u8; 32]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let b = digest[i]
+        out.push_byte(hex_lower_nibble((b >> 4u8) & 15u8))
+        out.push_byte(hex_lower_nibble(b & 15u8))
+        i += 1u64
+    }
+    (out.to_str() ?? "").clone()
+}
+
+priv fn join_str_list(items: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < items.len() {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        out.push_bytes(std.bytes.of_str(items[i]).view_of())
+        i += 1u64
+    }
+    (out.to_str() ?? "").clone()
+}
+
+/// Computes a SHA-256 hex digest over all normalized plan and policy-binding attributes.
+/// Note: Blood v0.0.29 marks `std.crypto` as unaudited (`share/guide/packages.md`);
+/// approval grants (`ExecutionGrant`) remain unimplemented in this milestone.
 pub fn compute_plan_fingerprint(
     principal: ExecutionPrincipal,
     method: bloodyhttp.core.HttpMethod,
     canonical_url: str,
+    header_names: [str],
+    auth_kind: str,
+    secret_var_names: [str],
+    has_body: bool,
     body_size_bytes: u64,
     policy_version: u32,
+    policy: ExecutionPolicy,
 ) -> str {
-    let payload = "${principal.kind.to_str()}|${principal.id}|${method.to_str()}|${canonical_url}|${body_size_bytes}|v${policy_version}"
-    let raw = std.bytes.of_str(payload)
-    let h: u64 = 2166136261u64
-    let i: u64 = 0u64
-    while i < raw.len() {
-        h = ((h ^ raw[i].to_u64()) * 16777619u64) & 4294967295u64
-        i += 1u64
-    }
-    "${h}"
+    let hdr_s = join_str_list(header_names)
+    let sec_s = join_str_list(secret_var_names)
+    let sp = policy.security_policy
+    let payload = "${principal.kind.to_str()}|${principal.id}|${method.to_str()}|${canonical_url}|h=[${hdr_s}]|a=${auth_kind}|s=[${sec_s}]|hb=${has_body}|bs=${body_size_bytes}|v${policy_version}|mrq=${policy.max_request_bytes}|mrs=${sp.max_response_bytes}|priv=${sp.allow_private_ips}|dg=${sp.allow_https_downgrade}|cbr=${sp.allow_cross_origin_body_replay}"
+    let digest = std.crypto.sha256(std.bytes.of_str(payload).view_of())
+    bytes32_to_hex(digest)
 }
 
 @derive(Copy, Eq)
@@ -361,8 +400,13 @@ pub fn evaluate_execution_policy(
         plan.principal,
         plan.method,
         plan.canonical_url,
+        plan.header_names.view_of(),
+        plan.auth_kind,
+        plan.secret_var_names.view_of(),
+        plan.has_body,
         plan.body_size_bytes,
         plan.policy_version,
+        policy,
     )
     if plan.fingerprint != expected_fp {
         return ExecutionDecision {
