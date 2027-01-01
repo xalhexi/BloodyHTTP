@@ -1,0 +1,337 @@
+namespace bloodyhttp.core
+
+pub struct GraphqlPayload {
+    pub endpoint: str,
+    pub operation_name: str,
+    pub query: str,
+    pub variables_json: str,
+    pub headers: Vec<KeyValue>,
+}
+
+pub fn GraphqlPayload.new(endpoint: str, query: str) -> GraphqlPayload {
+    GraphqlPayload {
+        endpoint: endpoint.clone(),
+        operation_name: "",
+        query: query.clone(),
+        variables_json: "",
+        headers: [],
+    }
+}
+
+/// Returns true if `raw` is empty or parses as a valid JSON object.
+pub fn validate_graphql_variables_json(raw: str) -> bool {
+    let trimmed = raw.trim().clone()
+    if trimmed.len() == 0u64 {
+        return true
+    }
+    try {
+        let cur = std.json.Cursor.new(std.bytes.of_str(trimmed))
+        let k = cur.kind()?
+        match k {
+            .Object => {
+                cur.skip_value()?
+                cur.at_end()
+            }
+            _ => false,
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Serializes the GraphQL payload into a JSON request body.
+pub fn GraphqlPayload.to_json_body(p: GraphqlPayload) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str("{\"query\":").view_of())
+    let q_json = std.json.encode(p.query)
+    out.push_bytes(std.bytes.of_str(q_json).view_of())
+
+    let op_trimmed = p.operation_name.trim().clone()
+    if op_trimmed != "" {
+        out.push_bytes(std.bytes.of_str(",\"operationName\":").view_of())
+        let op_json = std.json.encode(op_trimmed)
+        out.push_bytes(std.bytes.of_str(op_json).view_of())
+    }
+
+    let vars_trimmed = p.variables_json.trim().clone()
+    if vars_trimmed != "" && validate_graphql_variables_json(vars_trimmed) {
+        out.push_bytes(std.bytes.of_str(",\"variables\":").view_of())
+        out.push_bytes(std.bytes.of_str(vars_trimmed).view_of())
+    } else {
+        out.push_bytes(std.bytes.of_str(",\"variables\":{}").view_of())
+    }
+    out.push_byte(125u8) // '}'
+    (out.to_str() ?? "{}").clone()
+}
+
+/// Converts a GraphQL payload into an HTTP `POST` `RequestSpec`.
+pub fn GraphqlPayload.to_request_spec(p: GraphqlPayload, id: str) -> RequestSpec {
+    let hdrs: Vec<KeyValue> = [
+        KeyValue.new("Content-Type", "application/json"),
+        KeyValue.new("Accept", "application/json"),
+    ]
+    for h in p.headers {
+        hdrs.push(KeyValue {
+            key: h.key.clone(),
+            value: h.value.clone(),
+            enabled: h.enabled,
+        })
+    }
+    let body_json = p.to_json_body()
+    let name = if p.operation_name.trim() != "" {
+        "GQL: ${p.operation_name.trim()}"
+    } else {
+        "GraphQL Request"
+    }
+    RequestSpec {
+        id: id.clone(),
+        name,
+        method: .Post,
+        url: p.endpoint.clone(),
+        params: [],
+        headers: hdrs,
+        auth: .None,
+        body: .Json(body_json),
+        timeout: TimeoutSpec.default(),
+    }
+}
+
+pub struct SseEvent {
+    pub id: str,
+    pub event_type: str,
+    pub data: str,
+    pub retry_ms: Option<u64>,
+}
+
+pub struct SseStreamState {
+    pub max_events: u64,
+    pub dropped_count: u64,
+    pub last_event_id: str,
+    pub reconnect_retry_ms: Option<u64>,
+    pub events: Vec<SseEvent>,
+    pending_id: str,
+    pending_event: str,
+    pending_data: Vec<str>,
+    pending_retry: Option<u64>,
+    has_pending_data: bool,
+    line_buf: str,
+}
+
+pub fn SseStreamState.new(max_events: u64) -> SseStreamState {
+    let cap = if max_events == 0u64 { 1u64 } else { max_events }
+    SseStreamState {
+        max_events: cap,
+        dropped_count: 0u64,
+        last_event_id: "",
+        reconnect_retry_ms: .None,
+        events: [],
+        pending_id: "",
+        pending_event: "message",
+        pending_data: [],
+        pending_retry: .None,
+        has_pending_data: false,
+        line_buf: "",
+    }
+}
+
+priv fn parse_u64_strict(s: str) -> Option<u64> {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0u64 {
+        return .None
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch = b[i]
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        val = val * 10u64 + (ch - 48u8).to_u64()
+        i += 1u64
+    }
+    .Some(val)
+}
+
+priv fn join_lines_owned(lines: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for line in lines {
+        if !first {
+            out.push_byte(10u8) // '\n'
+        }
+        first = false
+        out.push_bytes(std.bytes.of_str(line).view_of())
+    }
+    (out.to_str() ?? "").clone()
+}
+
+priv fn dispatch_pending_sse(mut s: SseStreamState) {
+    if !s.has_pending_data {
+        s.pending_event = "message"
+        s.pending_retry = .None
+        return
+    }
+    let data = join_lines_owned(s.pending_data.view_of())
+    let ev_id = if s.pending_id != "" { s.pending_id.clone() } else { s.last_event_id.clone() }
+    if s.pending_id != "" {
+        s.last_event_id = s.pending_id.clone()
+    }
+    if s.pending_retry is .Some(ms) {
+        s.reconnect_retry_ms = .Some(ms)
+    }
+    let ev = SseEvent {
+        id: ev_id,
+        event_type: if s.pending_event != "" { s.pending_event.clone() } else { "message" },
+        data,
+        retry_ms: s.pending_retry,
+    }
+    if s.events.len() >= s.max_events {
+        try {
+            let _ = s.events.remove(0u64)?
+            s.dropped_count += 1u64
+        } catch {
+            std.NotFound { .. } => {}
+        }
+    }
+    s.events.push(ev)
+
+    s.pending_id = ""
+    s.pending_event = "message"
+    s.pending_data = []
+    s.pending_retry = .None
+    s.has_pending_data = false
+}
+
+priv fn read_sse_line_at(raw: str, start: u64) -> (str, u64, bool) {
+    let bytes = std.bytes.of_str(raw)
+    let buf = std.bytes.Bytes.new()
+    let i = start
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 10u8 {
+            let line = (buf.to_str() ?? "").clone()
+            return (line, i + 1u64, true)
+        }
+        if b != 13u8 {
+            buf.push_byte(b)
+        }
+        i += 1u64
+    }
+    let tail = (buf.to_str() ?? "").clone()
+    (tail, i, false)
+}
+
+priv fn split_sse_field(line: str) -> (str, str) {
+    let bytes = std.bytes.of_str(line)
+    let colon_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 58u8 {
+            colon_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    match colon_idx {
+        .None => (line.clone(), ""),
+        .Some(idx) => {
+            let field_buf = std.bytes.Bytes.new()
+            let j: u64 = 0u64
+            while j < idx {
+                field_buf.push_byte(bytes[j])
+                j += 1u64
+            }
+            let val_start = idx + 1u64
+            if val_start < bytes.len() && bytes[val_start] == 32u8 {
+                val_start += 1u64
+            }
+            let val_buf = std.bytes.Bytes.new()
+            let k = val_start
+            while k < bytes.len() {
+                val_buf.push_byte(bytes[k])
+                k += 1u64
+            }
+            let f = (field_buf.to_str() ?? "").clone()
+            let v = (val_buf.to_str() ?? "").clone()
+            (f, v)
+        }
+    }
+}
+
+priv fn process_sse_line(mut s: SseStreamState, line: str) {
+    if line == "" {
+        dispatch_pending_sse(mut s)
+        return
+    }
+    let bytes = std.bytes.of_str(line)
+    if bytes.len() > 0u64 && bytes[0] == 58u8 {
+        // SSE comment line
+        return
+    }
+    let (field, value) = split_sse_field(line)
+    if field == "event" {
+        s.pending_event = value
+    } else if field == "data" {
+        s.pending_data.push(value)
+        s.has_pending_data = true
+    } else if field == "id" {
+        s.pending_id = value
+    } else if field == "retry" {
+        match parse_u64_strict(value) {
+            .Some(ms) => {
+                s.pending_retry = .Some(ms)
+                s.reconnect_retry_ms = .Some(ms)
+            }
+            .None => {}
+        }
+    }
+}
+
+/// Feeds an incremental SSE text chunk into `s`, handling partial lines across chunks.
+pub fn SseStreamState.feed_chunk(mut s: SseStreamState, chunk: str) {
+    let combined = "${s.line_buf}${chunk}"
+    s.line_buf = ""
+    let combined_len = std.bytes.of_str(combined).len()
+    let pos: u64 = 0u64
+
+    while pos < combined_len {
+        let (line, next_pos, complete) = read_sse_line_at(combined, pos)
+        pos = next_pos
+        if complete {
+            process_sse_line(mut s, line)
+        } else {
+            s.line_buf = line
+            break
+        }
+    }
+}
+
+/// Flushes any trailing buffered line/event when the SSE stream closes.
+pub fn SseStreamState.flush(mut s: SseStreamState) {
+    if s.line_buf != "" {
+        let rem = s.line_buf.clone()
+        s.line_buf = ""
+        process_sse_line(mut s, rem)
+    }
+    dispatch_pending_sse(mut s)
+}
+
+pub fn SseStreamState.len(s: SseStreamState) -> u64 {
+    s.events.len()
+}
+
+/// Returns all buffered SSE events matching `event_type`.
+pub fn SseStreamState.filter_by_type(s: SseStreamState, event_type: str) -> Vec<SseEvent> {
+    let out: Vec<SseEvent> = []
+    for ev in s.events {
+        if ev.event_type == event_type {
+            out.push(SseEvent {
+                id: ev.id.clone(),
+                event_type: ev.event_type.clone(),
+                data: ev.data.clone(),
+                retry_ms: ev.retry_ms,
+            })
+        }
+    }
+    out
+}

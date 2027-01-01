@@ -1,0 +1,62 @@
+namespace bloodyhttp.core
+
+test "graphql payload builder serializes query, operation name, variables, and request spec" {
+    let gql = GraphqlPayload.new(
+        "https://api.example.com/graphql",
+        r#"query GetUser($id: ID!) { user(id: $id) { name } }"#,
+    )
+    gql.operation_name = "GetUser"
+    gql.variables_json = r#"{"id":"42"}"#
+    gql.headers.push(KeyValue.new("X-Client", "bloodyhttp"))
+
+    assert validate_graphql_variables_json(gql.variables_json)
+    assert !validate_graphql_variables_json("[1,2,3]")
+    assert !validate_graphql_variables_json("{bad")
+
+    let spec = gql.to_request_spec("gql-1")
+    assert spec.method.to_str() == "POST"
+    assert spec.url == "https://api.example.com/graphql"
+    assert spec.name == "GQL: GetUser"
+    assert spec.headers.len() == 3u64
+    let body_ok = match spec.body {
+        .Json(j) => {
+            j.contains(r#""operationName":"GetUser""#)
+                && j.contains(r#""variables":{"id":"42"}"#)
+                && j.contains(r#""query":"#)
+        }
+        _ => false,
+    }
+    assert body_ok
+}
+
+test "sse stream parser handles partial chunks, multi-line data, comments, and bounded eviction" {
+    let sse = SseStreamState.new(2u64)
+
+    // Chunk 1: comment + partial first event
+    sse.feed_chunk(": keep-alive\nid: 10\nevent: token\ndata: hel")
+    assert sse.len() == 0u64
+
+    // Chunk 2: completes event 1 + starts event 2 with multi-line data and retry
+    sse.feed_chunk("lo\n\nretry: 3000\ndata: line1\ndata: line2\n\n")
+    assert sse.len() == 2u64
+    assert sse.last_event_id == "10"
+    assert sse.reconnect_retry_ms == .Some(3000u64)
+    assert sse.events[0].event_type == "token"
+    assert sse.events[0].data == "hello"
+    assert sse.events[1].event_type == "message"
+    assert sse.events[1].data == "line1\nline2"
+    assert sse.events[1].id == "10"
+
+    // Chunk 3: third event triggers bounded eviction (max_events = 2)
+    sse.feed_chunk("id: 11\nevent: done\ndata: ok")
+    sse.flush()
+    assert sse.len() == 2u64
+    assert sse.dropped_count == 1u64
+    assert sse.events[0].data == "line1\nline2"
+    assert sse.events[1].event_type == "done"
+    assert sse.events[1].id == "11"
+
+    let done_events = sse.filter_by_type("done")
+    assert done_events.len() == 1u64
+    assert done_events[0].data == "ok"
+}

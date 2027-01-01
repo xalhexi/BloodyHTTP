@@ -32,4 +32,5 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P6-01** (`VERIFIED`): Implement Test Lab assertion engine (`src/core/test_lab.blood`), variable extraction/chaining, and collection runner (`src/app/test_runner.blood`) with `39/39` passing unit tests.
 
 ## Phase 7 — Additional Protocols
-- [ ] **P7-01** (`NOT STARTED`): Implement GraphQL query/variables builder and Server-Sent Events (SSE) stream parser/state in `src/core/` with unit tests.
+- [x] **P7-01** (`VERIFIED`): Implement GraphQL query/variables builder and Server-Sent Events (SSE) stream parser/state (`src/core/protocols.blood` + `protocols_tests.blood`) with `41/41` passing unit tests.
+- [ ] **P7-02** (`NOT STARTED`): Implement OpenAPI 3.x JSON collection importer (`src/core/openapi.blood`) and gRPC/Socket.IO/MQTT protocol descriptor & frame models (`src/core/protocols_extra.blood`) with unit tests.
