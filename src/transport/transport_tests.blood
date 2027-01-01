@@ -224,6 +224,19 @@ test "execute_http enforces redirect security: downgrade, SSRF target, max hops,
         let resp = execute_http(cross_spec, strict, src.token())?
         assert resp.status == 200u16
         assert (std.bytes.Bytes.from_vec(resp.body.clone()).to_str() ?? "") == "ok-final"
+
+        let recorded = http.ClientStubCtrl.requests()
+        let saw_final = false
+        for req in recorded {
+            if req.url == "https://cdn.other.com/final" {
+                saw_final = true
+                assert !req.headers.contains("Authorization")
+                assert !req.headers.contains("X-API-Key")
+                assert !req.headers.contains("authorization")
+                assert !req.headers.contains("x-api-key")
+            }
+        }
+        assert saw_final
     }
 }
 
