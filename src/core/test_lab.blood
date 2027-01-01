@@ -381,46 +381,53 @@ pub fn apply_extractions(
     extracted
 }
 
-/// Expands `{{var}}` placeholders across URL, params, headers, auth, and text/JSON body.
-pub fn resolve_request_vars(move spec: RequestSpec, vars: [VariableEntry]) -> RequestSpec {
-    let resolved_url = substitute_vars(spec.url, vars)
+priv fn resolve_str_var(s: str, vars: [VariableEntry], mask_secrets: bool) -> str {
+    if mask_secrets {
+        substitute_non_secret_vars(s, vars)
+    } else {
+        substitute_vars(s, vars)
+    }
+}
+
+priv fn resolve_request_vars_inner(move spec: RequestSpec, vars: [VariableEntry], mask_secrets: bool) -> RequestSpec {
+    let resolved_url = resolve_str_var(spec.url, vars, mask_secrets)
     let resolved_params: Vec<KeyValue> = []
     for p in spec.params {
         resolved_params.push(KeyValue {
-            key: substitute_vars(p.key, vars),
-            value: substitute_vars(p.value, vars),
+            key: resolve_str_var(p.key, vars, mask_secrets),
+            value: resolve_str_var(p.value, vars, mask_secrets),
             enabled: p.enabled,
         })
     }
     let resolved_headers: Vec<KeyValue> = []
     for h in spec.headers {
         resolved_headers.push(KeyValue {
-            key: substitute_vars(h.key, vars),
-            value: substitute_vars(h.value, vars),
+            key: resolve_str_var(h.key, vars, mask_secrets),
+            value: resolve_str_var(h.value, vars, mask_secrets),
             enabled: h.enabled,
         })
     }
     let resolved_auth = match spec.auth {
         AuthSpec.None => AuthSpec.None,
-        AuthSpec.Bearer(tok) => AuthSpec.Bearer(substitute_vars(tok, vars)),
+        AuthSpec.Bearer(tok) => AuthSpec.Bearer(resolve_str_var(tok, vars, mask_secrets)),
         AuthSpec.Basic { username, password } => AuthSpec.Basic {
-            username: substitute_vars(username, vars),
-            password: substitute_vars(password, vars),
+            username: resolve_str_var(username, vars, mask_secrets),
+            password: resolve_str_var(password, vars, mask_secrets),
         },
         AuthSpec.ApiKey { header, value } => AuthSpec.ApiKey {
-            header: substitute_vars(header, vars),
-            value: substitute_vars(value, vars),
+            header: resolve_str_var(header, vars, mask_secrets),
+            value: resolve_str_var(value, vars, mask_secrets),
         },
     }
     let resolved_body = match spec.body {
         BodySpec.None => BodySpec.None,
-        BodySpec.Json(raw) => BodySpec.Json(substitute_vars(raw, vars)),
+        BodySpec.Json(raw) => BodySpec.Json(resolve_str_var(raw, vars, mask_secrets)),
         BodySpec.Text { content_type, body } => BodySpec.Text {
-            content_type: substitute_vars(content_type, vars),
-            body: substitute_vars(body, vars),
+            content_type: resolve_str_var(content_type, vars, mask_secrets),
+            body: resolve_str_var(body, vars, mask_secrets),
         },
         BodySpec.Bytes { content_type, data } => BodySpec.Bytes {
-            content_type: substitute_vars(content_type, vars),
+            content_type: resolve_str_var(content_type, vars, mask_secrets),
             data,
         },
     }
@@ -435,4 +442,15 @@ pub fn resolve_request_vars(move spec: RequestSpec, vars: [VariableEntry]) -> Re
         body: resolved_body,
         timeout: spec.timeout,
     }
+}
+
+/// Expands `{{var}}` placeholders across URL, params, headers, auth, and text/JSON body.
+pub fn resolve_request_vars(move spec: RequestSpec, vars: [VariableEntry]) -> RequestSpec {
+    resolve_request_vars_inner(move spec, vars, false)
+}
+
+/// Expands only non-secret `{{var}}` placeholders across `RequestSpec`, masking `secret: true`
+/// placeholders so secret values never enter planning structures.
+pub fn resolve_non_secret_request_vars(move spec: RequestSpec, vars: [VariableEntry]) -> RequestSpec {
+    resolve_request_vars_inner(move spec, vars, true)
 }

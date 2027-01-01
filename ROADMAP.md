@@ -14,6 +14,9 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 | **PR-08** | Release Candidate & Verification | FINAL GATE | `BLOCKED` | Blocked on PR-02 (`tls.awslc` production TLS), PR-03 (native GUI launch & verification), PR-06 (desktop benchmarks), and PR-07 (`.deb` / `AppImage` install test) on the target Ubuntu 24.04 / Zorin OS 18 host. |
 
 
-### Newly identified follow-up
+### Architecture & Foundation Progress
 
-- **PR01-06 — Relative redirect resolution (`VERIFIED`):** `resolve_redirect_target` delegates to Blood `http.resolve_location` (RFC 9110 section 10.2.2). Origin comparison uses the same canonical spelling. Covered by `src/transport/redirect_tests.blood`.
+- **PR-01-06 — Relative redirect resolution (`VERIFIED`):** Merged in PR #2 (`0317fc2`).
+- **Redirect method, timeout, fragment & cross-origin replay (`VERIFIED`):** Merged in PR #3 (`f1c0a03`).
+- **Foundation packaging & `bloodw` portability:** PR #4 (`fix/foundation-packaging-bloodw`) fixes `bloodyhttp.ui.main` entry and makes `scripts/bloodw` portable.
+- **Architecture Step 2 — Execution Broker (`VERIFIED`):** `ExecutionBroker`, `ExecutionPrincipal`, `ExecutionIntent`, `ExecutionPlan`, `ExecutionDecision`, `ExecutionPolicy` (PDP/PEP), common CLI/Desktop execution path, and architectural boundary checks (`scripts/check_architecture.sh`, `src/engine/broker_tests.blood`). `92/92` uncached headless tests pass.

@@ -50,9 +50,11 @@ pub fn run_collection_tests(
             vars.view_of(),
         )
 
+        // Variables were already expanded once by `resolve_request_vars` above.
+        let empty_vars: Vec<bloodyhttp.core.VariableEntry> = []
         let outcome = run_headless_request_checked(
             move resolved_spec,
-            vars.view_of(),
+            empty_vars.view_of(),
             policy.clone(),
             cancel.clone(),
         )

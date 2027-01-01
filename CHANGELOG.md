@@ -1,9 +1,11 @@
 # CHANGELOG.md
 
 ## Unreleased
-- Security: cross-origin redirects that would replay a body or write method are now blocked by default, and only allowlisted headers are forwarded across origins.
-- Redirects: 301/302 now rewrite only POST to GET, so PUT, PATCH, and DELETE keep their method and body; a rewrite to GET drops content headers; fragments are inherited (RFC 9110); `total_ms` bounds the whole redirect chain.
-- Fixed path-relative, query-only, and fragment-only HTTP redirects resolving against the origin instead of the current URL (PR01-06).
+- Architecture: added shared `ExecutionBroker`, typed `ExecutionPrincipal` / `ExecutionIntent` / `ExecutionPlan` / `ExecutionDecision` / `ExecutionPolicy` (PDP/PEP), unified CLI and Desktop execution path, and `scripts/check_architecture.sh` boundary check.
+- Foundation: updated `src/ui/package.blood` and `scripts/package_desktop_linux.sh` to target `bloodyhttp.ui.main` -> `bloodyhttp-gui`, and made `scripts/bloodw` portable across `BLOOD_BIN`, `BLOOD_HOME`, `~/.blood`, and `PATH` (PR #4).
+- Security: cross-origin redirects that would replay a body or write method are now blocked by default, and only allowlisted headers are forwarded across origins (PR #3).
+- Redirects: 301/302 now rewrite only POST to GET, so PUT, PATCH, and DELETE keep their method and body; a rewrite to GET drops content headers; fragments are inherited (RFC 9110); `total_ms` bounds the whole redirect chain (PR #3).
+- Fixed path-relative, query-only, and fragment-only HTTP redirects resolving against the origin instead of the current URL (PR01-06, PR #2).
 - Redirect `Location` values with userinfo, whitespace or control bytes, or a non-HTTP scheme are now rejected.
 
 ## v1.0.0 (2027-01-01)

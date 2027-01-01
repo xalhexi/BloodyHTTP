@@ -22,34 +22,10 @@ pub fn run_headless_observed(
     policy: bloodyhttp.security.SecurityPolicy,
     cancel: std.tasks.CancelToken,
 ) -> ObservedOutcome needs { http.Client, std.tasks.Tasks } {
-    let req_id = spec.id.clone()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
-    let resolved_spec = bloodyhttp.core.RequestSpec { url: resolved_url, ..spec }
-    try {
-        let observed = bloodyhttp.transport.execute_http_observed(resolved_spec, policy, cancel)?
-        let ev = bloodyhttp.core.AppEvent.RequestFinished {
-            id: req_id,
-            status: observed.summary.status,
-            elapsed_ms: observed.summary.elapsed_ms,
-        }
-        .Completed {
-            event: ev,
-            summary: observed.summary,
-            timing: observed.timing,
-        }
-    } catch {
-        bloodyhttp.transport.TransportError.Cancelled => {
-            .Cancelled(.RequestCancelled { id: req_id })
-        }
-        bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.Http(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
+    match bloodyhttp.engine.run_observed(move spec, vars, policy, cancel) {
+        .Completed { event, summary, timing } => .Completed { event, summary, timing },
+        .Cancelled(ev) => .Cancelled(ev),
+        .Failed(ev) => .Failed(ev),
     }
 }
 
@@ -88,16 +64,17 @@ pub fn run_headless_request(
     policy: bloodyhttp.security.SecurityPolicy,
     cancel: std.tasks.CancelToken,
 ) -> (bloodyhttp.core.AppEvent, bloodyhttp.core.ResponseSummary) needs { http.Client, std.tasks.Tasks } fails { bloodyhttp.transport.TransportError } {
-    let req_id = spec.id.clone()
-    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, vars)
-    let resolved_spec = bloodyhttp.core.RequestSpec { url: resolved_url, ..spec }
-    let summary = bloodyhttp.transport.execute_http(resolved_spec, policy, cancel)?
-    let ev = bloodyhttp.core.AppEvent.RequestFinished {
-        id: req_id,
-        status: summary.status,
-        elapsed_ms: summary.elapsed_ms,
+    match bloodyhttp.engine.run_observed(move spec, vars, policy, cancel) {
+        .Completed { event, summary, .. } => (event, summary),
+        .Cancelled(_) => fail bloodyhttp.transport.TransportError.Cancelled,
+        .Failed(ev) => {
+            let msg = match ev {
+                .RequestFailed { error, .. } => error.clone(),
+                _ => "Request failed",
+            }
+            fail bloodyhttp.transport.TransportError.SecurityBlocked(msg)
+        }
     }
-    (ev, summary)
 }
 
 /// Runs a headless request and maps cancellation/transport errors to `AppEvent` variants.
@@ -107,23 +84,10 @@ pub fn run_headless_request_checked(
     policy: bloodyhttp.security.SecurityPolicy,
     cancel: std.tasks.CancelToken,
 ) -> HeadlessOutcome needs { http.Client, std.tasks.Tasks } {
-    let req_id = spec.id.clone()
-    try {
-        let (ev, summary) = run_headless_request(move spec, vars, policy, cancel)?
-        .Completed { event: ev, summary }
-    } catch {
-        bloodyhttp.transport.TransportError.Cancelled => {
-            .Cancelled(.RequestCancelled { id: req_id })
-        }
-        bloodyhttp.transport.TransportError.InvalidHeader(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.Http(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
-        bloodyhttp.transport.TransportError.SecurityBlocked(msg) => {
-            .Failed(.RequestFailed { id: req_id, error: msg })
-        }
+    match bloodyhttp.engine.run_observed(move spec, vars, policy, cancel) {
+        .Completed { event, summary, .. } => .Completed { event, summary },
+        .Cancelled(ev) => .Cancelled(ev),
+        .Failed(ev) => .Failed(ev),
     }
 }
 

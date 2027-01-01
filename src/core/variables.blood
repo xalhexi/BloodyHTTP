@@ -16,18 +16,20 @@ pub fn VariableEntry.new(key: str, value: str, secret: bool) -> VariableEntry {
     VariableEntry { key: key.clone(), value: value.clone(), secret }
 }
 
-priv fn find_var(name: str, vars: [VariableEntry]) -> Option<str> {
+priv fn find_var_entry(name: str, vars: [VariableEntry]) -> Option<VariableEntry> {
     for entry in vars {
         if entry.key == name {
-            return .Some(entry.value.clone())
+            return .Some(VariableEntry {
+                key: entry.key.clone(),
+                value: entry.value.clone(),
+                secret: entry.secret,
+            })
         }
     }
     .None
 }
 
-/// Expands `{{var}}` placeholders in `input` using `vars`.
-/// Unmatched placeholders are preserved verbatim.
-pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
+priv fn substitute_vars_inner(input: str, vars: [VariableEntry], mask_secrets: bool) -> str {
     let bytes = std.bytes.of_str(input)
     let len = bytes.len()
     let out = std.bytes.Bytes.new()
@@ -53,9 +55,14 @@ pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
             if found_end {
                 let raw_name = input[i + 2u64..end_idx]
                 let trimmed = raw_name.trim()
-                match find_var(trimmed, vars) {
-                    .Some(val) => {
-                        out.push_bytes(std.bytes.of_str(val).view_of())
+                match find_var_entry(trimmed, vars) {
+                    .Some(entry) => {
+                        let repl = if mask_secrets && entry.secret {
+                            "__SECRET_${trimmed}__"
+                        } else {
+                            entry.value
+                        }
+                        out.push_bytes(std.bytes.of_str(repl).view_of())
                         i = end_idx + 2u64
                     }
                     .None => {
@@ -74,6 +81,91 @@ pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
     }
 
     out.to_str() ?? input.clone()
+}
+
+/// Expands `{{var}}` placeholders in `input` using `vars`.
+/// Unmatched placeholders are preserved verbatim.
+pub fn substitute_vars(input: str, vars: [VariableEntry]) -> str {
+    substitute_vars_inner(input, vars, false)
+}
+
+/// Expands only non-secret `{{var}}` placeholders; replaces `secret: true`
+/// placeholders with URL-safe `__SECRET_<name>__` markers so secret values
+/// never enter planning, audit, or diagnostic structures.
+pub fn substitute_non_secret_vars(input: str, vars: [VariableEntry]) -> str {
+    substitute_vars_inner(input, vars, true)
+}
+
+priv fn replace_exact_str(haystack: str, needle: str, replacement: str) -> str {
+    if needle == "" {
+        return haystack.clone()
+    }
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() > hb.len() {
+        return haystack.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let rb = std.bytes.of_str(replacement)
+    let i: u64 = 0u64
+    while i < hb.len() {
+        if i + nb.len() <= hb.len() {
+            let j: u64 = 0u64
+            let matched = true
+            while j < nb.len() {
+                if hb[i + j] != nb[j] {
+                    matched = false
+                    break
+                }
+                j += 1u64
+            }
+            if matched {
+                out.push_bytes(rb.view_of())
+                i += nb.len()
+                continue
+            }
+        }
+        out.push_byte(hb[i])
+        i += 1u64
+    }
+    (out.to_str() ?? haystack).clone()
+}
+
+/// Redacts all non-empty `secret: true` variable values from `text`,
+/// including raw, RFC 3986 percent-encoded, and Standard Base64 forms.
+pub fn redact_secret_values(text: str, vars: [VariableEntry]) -> str {
+    let cur = text.clone()
+    for entry in vars {
+        if entry.secret && entry.value != "" {
+            cur = replace_exact_str(cur, entry.value, "[REDACTED]")
+            let pct = percent_encode_component(entry.value)
+            if pct != "" && pct != entry.value {
+                cur = replace_exact_str(cur, pct, "[REDACTED]")
+            }
+            let b64 = std.enc.base64_str(std.bytes.of_str(entry.value).view_of(), .Standard)
+            if b64 != "" && b64 != entry.value {
+                cur = replace_exact_str(cur, b64, "[REDACTED]")
+            }
+        }
+    }
+    cur
+}
+
+/// Redacts a resolved `AuthSpec.Basic` credential pair (both Base64 and `user:pass` forms)
+/// from diagnostic text.
+pub fn redact_auth_secrets(text: str, auth: AuthSpec) -> str {
+    match auth {
+        .Basic { username, password } => {
+            let raw = "${username}:${password}"
+            if raw == ":" {
+                return text.clone()
+            }
+            let encoded = std.enc.base64_str(std.bytes.of_str(raw).view_of(), .Standard)
+            let cur = replace_exact_str(text, encoded, "[REDACTED]")
+            replace_exact_str(cur, raw, "[REDACTED]")
+        }
+        _ => text.clone(),
+    }
 }
 
 /// Appends enabled query parameters to `base_url`.
