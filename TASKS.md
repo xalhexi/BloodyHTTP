@@ -2,7 +2,7 @@
 
 Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 
-## PR-01 — Critical Defect Elimination (`VERIFIED`)
+## PR-01 — Critical Defect Elimination (`IN PROGRESS`)
 - [x] **PR01-01** (`VERIFIED`): Decouple HTTP execution from SQLite history writing in `AppEngine.execute_http` and `run_observed_for_worker` so failed history writes never repeat HTTP requests. Regression tests added in `src/engine/engine_tests.blood`.
 - [x] **PR01-02** (`VERIFIED`): Add collision-resistant `safe_storage_stem` (`sanitize_filename` + FNV-1a 32-bit hex tag) in `src/persistence/workspace_mgr.blood` and wire into `AppEngine`. Regression test added in `src/persistence/persistence_tests.blood`.
 - [x] **PR01-03** (`VERIFIED`): Fix `build_url_with_params` to insert query parameters before `#fragment` and fix `substitute_vars` to handle unclosed `{{` before valid placeholders. Regression tests added in `src/core/core_tests.blood`.
@@ -34,3 +34,5 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `BLOCKED` | `VERIFIED` | `DEFERRED`
 
 ## PR-08 — Release Candidate & Independent Verification (`BLOCKED`)
 - [ ] **PR08-01** (`BLOCKED`): Final release gate waits for PR-02, PR-03, PR-06, and PR-07 verification on Ubuntu 24.04 / Zorin OS 18.
+
+- [ ] **PR01-06** (`NOT STARTED`): Correctly resolve path-relative (`../next`), query-only (`?page=2`), and fragment-only (`#section`) HTTP redirect locations against the current URL; add regression tests for path, query, fragment, and origin-relative cases. Do not mark PR-01 fully verified until these pass.
