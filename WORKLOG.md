@@ -262,3 +262,11 @@
 - Added `SecurityPolicy.allow_cross_origin_body_replay` (default `false`) and a cross-origin header allowlist.
 - `./scripts/bloodw check` -> `ok: check`; uncached suite `82/82`. With the previous driver, 4 of the 5 new tests fail; the same-origin guard test passes on both.
 - Release CLI against two local origins: cross-origin 307 `POST`/`PUT`/`DELETE` blocked and the second origin received nothing.
+
+## 2027-01-01 — Final PR #3 security review (cross-origin header allowlist)
+- Narrowed `is_cross_origin_safe_header` to `Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`; `Content-Type`, `Content-Encoding`, `Content-Language` are no longer forwarded across origins.
+- Added `src/transport/redirect_header_leak_tests.blood` (6 tests): synthetic `SYNTHETIC-LEAK-7f3a` secrets in 17 headers plus auth and body, asserted absent on every cross-origin follow-up (Strict and Local Dev, 3 target forms, 303 and 301/302 POST rewrites, 301/302/307/308 GET), absent after a chain that returns to the original origin, absent under the replay opt-in. Same-origin 301/302/307/308 keep every header, auth, method and body. Opt-in is off in both constructors and does not unblock 7 private targets (Strict) or https->http downgrade (Strict, Local Dev, with and without opt-in).
+- `./scripts/bloodw check` -> `ok: check`.
+- `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test` -> `picked=89 executed=88 passed=88 failed=0 refused=1` (refused: `bloodyhttp.ui.desktop`, native FFI emit in this container, unchanged).
+- Previous 7-header allowlist with the new tests: transport `passed=29 failed=4`.
+- Release CLI against two local origins: cross-origin 307 POST/PUT/DELETE, 308 PUT, 302 PATCH blocked with origin B receiving 0 requests; GET 307/302 and POST/PUT 303, POST 302 reached B as a body-free GET with only `Accept`, `User-Agent` (plus client `Host`/`Connection`) and no secret; same-origin PUT/POST 307, PUT 308, PATCH 302, DELETE 301 kept method, body and all headers. 0 failures.

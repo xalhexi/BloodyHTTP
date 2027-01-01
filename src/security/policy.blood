@@ -404,9 +404,6 @@ pub fn is_cross_origin_safe_header(name: str) -> bool {
         || ascii_lower_eq(trimmed, "accept-encoding")
         || ascii_lower_eq(trimmed, "accept-language")
         || ascii_lower_eq(trimmed, "user-agent")
-        || ascii_lower_eq(trimmed, "content-type")
-        || ascii_lower_eq(trimmed, "content-encoding")
-        || ascii_lower_eq(trimmed, "content-language")
 }
 
 /// Returns true when sensitive credentials must be stripped on redirect between two URLs.

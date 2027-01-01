@@ -1,0 +1,230 @@
+namespace bloodyhttp.transport
+
+// Synthetic secrets in removed headers must never reach another origin, same-origin redirects must
+// keep legitimate headers, and the replay opt-in must not relax any other policy.
+
+priv const LEAK: str = "SYNTHETIC-LEAK-7f3a"
+
+priv fn leaky_spec(method: bloodyhttp.core.HttpMethod, body: bloodyhttp.core.BodySpec) -> bloodyhttp.core.RequestSpec {
+    bloodyhttp.core.RequestSpec {
+        id: "r",
+        name: "Leak",
+        method: method.clone(),
+        url: "https://api.example.com/start",
+        params: [],
+        headers: [
+            bloodyhttp.core.KeyValue.new("Accept", "application/json"),
+            bloodyhttp.core.KeyValue.new("Accept-Encoding", "gzip"),
+            bloodyhttp.core.KeyValue.new("Accept-Language", "en"),
+            bloodyhttp.core.KeyValue.new("User-Agent", "bloodyhttp-test"),
+            bloodyhttp.core.KeyValue.new("Authorization", "Bearer ${LEAK}-auth"),
+            bloodyhttp.core.KeyValue.new("Proxy-Authorization", "Basic ${LEAK}-proxy"),
+            bloodyhttp.core.KeyValue.new("Cookie", "sid=${LEAK}-cookie"),
+            bloodyhttp.core.KeyValue.new("X-API-Key", "${LEAK}-apikey"),
+            bloodyhttp.core.KeyValue.new("X-Auth-Token", "${LEAK}-token"),
+            bloodyhttp.core.KeyValue.new("X-Custom-Secret", "${LEAK}-custom"),
+            bloodyhttp.core.KeyValue.new("Referer", "https://api.example.com/?k=${LEAK}-referer"),
+            bloodyhttp.core.KeyValue.new("Origin", "https://api.example.com"),
+            bloodyhttp.core.KeyValue.new("Content-Type", "application/json; x=${LEAK}-ctype"),
+            bloodyhttp.core.KeyValue.new("Content-Encoding", "${LEAK}-cenc"),
+            bloodyhttp.core.KeyValue.new("Content-Language", "${LEAK}-clang"),
+            bloodyhttp.core.KeyValue.new("x-mixed-CASE-secret", "${LEAK}-mixed"),
+            bloodyhttp.core.KeyValue.new("ACCEPT-CHARSET", "${LEAK}-charset"),
+        ],
+        auth: .Bearer("${LEAK}-authspec"),
+        body: body.clone(),
+        timeout: bloodyhttp.core.TimeoutSpec.default(),
+    }
+}
+
+priv fn carries_leak(req: http.ClientRequest) -> bool {
+    let found = false
+    for entry in req.headers.entries() {
+        let value = entry.value.view_of().to_str() ?? ""
+        if bloodyhttp.core.contains_ascii_ci(value, LEAK) {
+            found = true
+        }
+    }
+    found
+}
+
+priv fn route(path: str, status: u16, location: str) -> () needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    let hdr = http.ClientHeaders.new()
+    if location != "" {
+        hdr.set("Location", location)?
+    }
+    http.ClientStubCtrl.add_route(http.StubRoute.any(
+        .Exact { path: path.clone() },
+        .Ok { status, headers: move hdr, body: [] },
+    ))
+}
+
+// Runs `spec` with `/start` redirecting to `location`; returns every recorded request.
+priv fn run_chain(
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+    status: u16,
+    location: str,
+) -> Vec<http.ClientRequest> needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.clear_requests()
+    route("/start", status, location)?
+    route("/mid", 302u16, "https://api.example.com/back")?
+    route("/next", 200u16, "")?
+    route("/back", 200u16, "")?
+    let src = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move src)
+    let _ = execute_http(spec, policy, src.token())?
+    let out: Vec<http.ClientRequest> = []
+    for r in http.ClientStubCtrl.requests() {
+        out.push(r.clone())
+    }
+    out
+}
+
+priv fn blocked(
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+    status: u16,
+    location: str,
+) -> bool needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    try {
+        let _ = run_chain(spec, policy, status, location)?
+        false
+    } catch {
+        TransportError.SecurityBlocked(_) => true,
+        err => fail err,
+    }
+}
+
+test "allowlist is exactly Accept, Accept-Encoding, Accept-Language, User-Agent" {
+    for name in ["Accept", "accept", " ACCEPT-ENCODING ", "Accept-Language", "User-Agent"] {
+        assert bloodyhttp.security.is_cross_origin_safe_header(name)
+    }
+    for name in [
+        "Content-Type", "Content-Encoding", "Content-Language", "Content-Length", "Content-Location",
+        "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-API-Key", "X-Auth-Token",
+        "Referer", "Origin", "Host", "Accept-Charset", "Accept-Ranges", "User-Agent-X", "X-Trace", "",
+    ] {
+        assert !bloodyhttp.security.is_cross_origin_safe_header(name)
+    }
+}
+
+test "secrets in removed headers never reach another origin (every status, method, target)" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let targets = ["https://cdn.other.com/next", "https://api.example.com:8443/next", "//cdn.other.com/next"]
+        for policy in [bloodyhttp.security.SecurityPolicy.strict(), bloodyhttp.security.SecurityPolicy.local_dev()] {
+            for target in targets {
+                // 303 and POST on 301/302 become GET; a body-free GET on 307/308 is followed as is.
+                let cases = [
+                    (303u16, bloodyhttp.core.HttpMethod.Put, true),
+                    (303u16, bloodyhttp.core.HttpMethod.Delete, true),
+                    (303u16, bloodyhttp.core.HttpMethod.Post, true),
+                    (301u16, bloodyhttp.core.HttpMethod.Post, true),
+                    (302u16, bloodyhttp.core.HttpMethod.Post, true),
+                    (301u16, bloodyhttp.core.HttpMethod.Get, false),
+                    (302u16, bloodyhttp.core.HttpMethod.Get, false),
+                    (307u16, bloodyhttp.core.HttpMethod.Get, false),
+                    (308u16, bloodyhttp.core.HttpMethod.Get, false),
+                ]
+                for (status, method, has_body) in cases {
+                    let body = if has_body { bloodyhttp.core.BodySpec.Json(r#"{"k":"SYNTHETIC-LEAK-7f3a-body"}"#) } else { bloodyhttp.core.BodySpec.None }
+                    let sent = run_chain(leaky_spec(method.clone(), body), policy, status, target)?
+                    assert sent.len() == 2u64
+                    // The first request proves the fixture really carries the secrets.
+                    assert carries_leak(sent[0])
+                    assert !carries_leak(sent[1])
+                    assert sent[1].body is .Empty
+                    for name in [
+                        "Authorization", "Proxy-Authorization", "Cookie", "X-API-Key", "X-Auth-Token", "X-Custom-Secret",
+                        "Referer", "Origin", "Content-Type", "Content-Encoding", "Content-Language", "x-mixed-case-secret",
+                        "Accept-Charset",
+                    ] {
+                        assert !sent[1].headers.contains(name)
+                    }
+                    assert sent[1].headers.contains("Accept")
+                    assert sent[1].headers.contains("Accept-Encoding")
+                    assert sent[1].headers.contains("Accept-Language")
+                    assert sent[1].headers.contains("User-Agent")
+                }
+            }
+        }
+    }
+}
+
+test "removed headers stay removed when a chain returns to the original origin" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let sent = run_chain(leaky_spec(.Get, .None), bloodyhttp.security.SecurityPolicy.strict(), 302u16, "https://cdn.other.com/mid")?
+        assert sent.len() == 3u64
+        assert carries_leak(sent[0])
+        assert !carries_leak(sent[1])
+        assert !carries_leak(sent[2])
+    }
+}
+
+test "opt-in replay sends the body but still strips every removed header" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let opted_in = bloodyhttp.security.SecurityPolicy.strict()
+        opted_in.allow_cross_origin_body_replay = true
+        for status in [301u16, 302u16, 307u16, 308u16] {
+            let sent = run_chain(leaky_spec(.Put, .Json(r#"{"k":"v"}"#)), opted_in, status, "https://cdn.other.com/next")?
+            assert sent.len() == 2u64
+            assert sent[1].method == http.Method.Put
+            assert sent[1].body is .Json { .. }
+            assert !carries_leak(sent[1])
+            assert !sent[1].headers.contains("Authorization")
+            assert !sent[1].headers.contains("Cookie")
+        }
+    }
+}
+
+test "same-origin redirects keep every legitimate header, auth, method, and body" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+        for target in ["/next", "https://api.example.com/next", "https://api.example.com:443/next", "//api.example.com/next"] {
+            for status in [301u16, 302u16, 307u16, 308u16] {
+                let sent = run_chain(leaky_spec(.Put, .Json(r#"{"k":"v"}"#)), strict, status, target)?
+                assert sent.len() == 2u64
+                assert sent[1].method == http.Method.Put
+                assert sent[1].body is .Json { .. }
+                for name in [
+                    "Accept", "Accept-Encoding", "Accept-Language", "User-Agent", "Authorization", "Proxy-Authorization",
+                    "Cookie", "X-API-Key", "X-Auth-Token", "X-Custom-Secret", "Referer", "Origin", "Content-Encoding",
+                    "Content-Language", "Accept-Charset",
+                ] {
+                    assert sent[1].headers.contains(name)
+                }
+                assert carries_leak(sent[1])
+            }
+        }
+    }
+}
+
+test "replay opt-in is off by default in every constructor" {
+    assert !bloodyhttp.security.SecurityPolicy.strict().allow_cross_origin_body_replay
+    assert !bloodyhttp.security.SecurityPolicy.local_dev().allow_cross_origin_body_replay
+}
+
+test "replay opt-in does not bypass private-IP or HTTPS-downgrade blocking" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let strict_in = bloodyhttp.security.SecurityPolicy.strict()
+        strict_in.allow_cross_origin_body_replay = true
+        let dev_in = bloodyhttp.security.SecurityPolicy.local_dev()
+        dev_in.allow_cross_origin_body_replay = true
+        let private_targets = [
+            "https://127.0.0.1/next", "https://localhost/next", "https://10.0.0.5/next",
+            "https://192.168.1.1/next", "https://172.16.0.1/next", "https://169.254.169.254/next", "https://[::1]/next",
+        ]
+        for status in [301u16, 302u16, 307u16, 308u16, 303u16] {
+            for target in private_targets {
+                assert blocked(leaky_spec(.Put, .Json(r#"{"k":"v"}"#)), strict_in, status, target)?
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+            // HTTPS to HTTP downgrade is blocked under both policies, with or without the opt-in.
+            for policy in [strict_in, dev_in, bloodyhttp.security.SecurityPolicy.local_dev()] {
+                assert blocked(leaky_spec(.Put, .Json(r#"{"k":"v"}"#)), policy, status, "http://cdn.other.com/next")?
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+        }
+    }
+}
