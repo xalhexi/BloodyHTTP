@@ -5,8 +5,8 @@ REQUIRED_VERSION="0.0.29"
 
 resolve_blood_bin() {
   if [ -n "${BLOOD_BIN:-}" ]; then
-    if [ ! -x "$BLOOD_BIN" ]; then
-      echo "error: BLOOD_BIN is set to '$BLOOD_BIN', which does not exist or is not executable" >&2
+    if [ ! -f "$BLOOD_BIN" ] || [ ! -x "$BLOOD_BIN" ]; then
+      echo "error: BLOOD_BIN is set to '$BLOOD_BIN', which is not an executable file" >&2
       return 1
     fi
     printf '%s\n' "$BLOOD_BIN"
@@ -26,7 +26,7 @@ resolve_blood_bin() {
 
   local candidate
   for candidate in "${candidates[@]}"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"
       return 0
     fi
