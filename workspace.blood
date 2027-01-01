@@ -5,6 +5,7 @@ Workspace {
         "src/persistence",
         "src/transport",
         "src/app",
+        "src/ui",
     ]
     toolchain: "0.0.29"
     grants: [

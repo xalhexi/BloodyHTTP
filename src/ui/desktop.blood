@@ -1,0 +1,223 @@
+namespace bloodyhttp.ui
+
+@derive(Copy, Eq)
+pub enum WorkspaceTab {
+    Studio,
+    SocketLab,
+    OpenApi,
+}
+
+@derive(Eq)
+pub enum DesktopMsg {
+    SelectTab(WorkspaceTab),
+    CycleMethod,
+    SetUrl(str),
+    SetHeaders(str),
+    SetBody(str),
+    SendRequest,
+    SetWsUrl(str),
+    SetWsMessage(str),
+    ToggleWsConnect,
+    SendWsMessage,
+    SetOpenApiSpec(str),
+    RunOpenApiImport,
+}
+
+pub struct DesktopState {
+    pub active_tab: WorkspaceTab,
+    pub draft: bloodyhttp.core.HttpStudioDraft,
+    pub status_line: str,
+    pub is_sending: bool,
+    pub ws_lab: bloodyhttp.core.WsLabManager,
+    pub ws_url_input: str,
+    pub ws_msg_input: str,
+    pub headers_text: str,
+    pub body_text: str,
+    pub openapi_spec_text: str,
+    pub status_banner: str,
+}
+
+pub fn DesktopState.default() -> DesktopState {
+    DesktopState {
+        active_tab: .Studio,
+        draft: bloodyhttp.core.HttpStudioDraft.new("req-1", "https://httpbin.org/get"),
+        status_line: "No response yet",
+        is_sending: false,
+        ws_lab: bloodyhttp.core.WsLabManager.new(),
+        ws_url_input: "wss://echo.websocket.events",
+        ws_msg_input: "ping",
+        headers_text: "Accept: application/json",
+        body_text: "",
+        openapi_spec_text: "",
+        status_banner: "Ready",
+    }
+}
+
+priv fn next_http_method(m: bloodyhttp.core.HttpMethod) -> bloodyhttp.core.HttpMethod {
+    match m {
+        .Get => .Post,
+        .Post => .Put,
+        .Put => .Patch,
+        .Patch => .Delete,
+        .Delete => .Head,
+        .Head => .Options,
+        _ => .Get,
+    }
+}
+
+pub fn reduce_desktop(mut s: DesktopState, move msg: DesktopMsg) {
+    match move msg {
+        .SelectTab(tab) => {
+            s.active_tab = tab
+        }
+        .CycleMethod => {
+            let next_m = next_http_method(s.draft.method)
+            s.draft.method = next_m
+        }
+        .SetUrl(u) => {
+            s.draft.url = u
+        }
+        .SetHeaders(h) => {
+            s.headers_text = h
+        }
+        .SetBody(b) => {
+            s.body_text = b
+            s.draft.body_text = s.body_text.clone()
+        }
+        .SendRequest => {
+            let url_check = bloodyhttp.security.validate_request_url(
+                s.draft.url,
+                bloodyhttp.security.SecurityPolicy.strict(),
+            )
+            match url_check {
+                .Some(reason) => {
+                    s.status_banner = "Blocked: ${reason}"
+                }
+                .None => {
+                    s.is_sending = true
+                    s.status_banner = "Request queued: ${s.draft.method.to_str()} ${s.draft.url}"
+                }
+            }
+        }
+        .SetWsUrl(u) => {
+            s.ws_url_input = u
+        }
+        .SetWsMessage(m) => {
+            s.ws_msg_input = m
+        }
+        .ToggleWsConnect => {
+            let ws_check = bloodyhttp.security.validate_ws_url(
+                s.ws_url_input,
+                bloodyhttp.security.SecurityPolicy.strict(),
+            )
+            match ws_check {
+                .Some(reason) => {
+                    s.status_banner = "WS Blocked: ${reason}"
+                }
+                .None => {
+                    s.ws_lab.open_tab("ws-1", "Main Socket", s.ws_url_input, 256u64)
+                    s.status_banner = "Socket tab ready: ${s.ws_url_input}"
+                }
+            }
+        }
+        .SendWsMessage => {
+            if s.ws_lab.tabs.len() > 0u64 {
+                let _ = s.ws_lab.tabs[0].record_frame(.Outbound, "text", s.ws_msg_input, 0i64)
+                s.status_banner = "WS queued: ${s.ws_msg_input}"
+            } else {
+                s.status_banner = "Open a socket tab first"
+            }
+        }
+        .SetOpenApiSpec(raw) => {
+            s.openapi_spec_text = raw
+        }
+        .RunOpenApiImport => {
+            try {
+                let summary = bloodyhttp.core.import_openapi_json(s.openapi_spec_text)?
+                s.status_banner = "Imported ${summary.report.imported_count} requests (${summary.report.unsupported.len()} unsupported)"
+            } catch {
+                bloodyhttp.core.ImportError.EmptyInput => {
+                    s.status_banner = "OpenAPI import error: empty input"
+                }
+                bloodyhttp.core.ImportError.MissingUrl => {
+                    s.status_banner = "OpenAPI import error: missing URL"
+                }
+                bloodyhttp.core.ImportError.InvalidJson(msg) => {
+                    s.status_banner = "OpenAPI import error: invalid JSON (${msg})"
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: DesktopState, move msg: DesktopMsg, mut _cmds: ui.Cmds<DesktopMsg>) {
+    reduce_desktop(mut s, move msg)
+}
+
+fn msg_set_url(move val: str) -> DesktopMsg { DesktopMsg.SetUrl(move val) }
+fn msg_set_headers(move val: str) -> DesktopMsg { DesktopMsg.SetHeaders(move val) }
+fn msg_set_body(move val: str) -> DesktopMsg { DesktopMsg.SetBody(move val) }
+fn msg_set_ws_url(move val: str) -> DesktopMsg { DesktopMsg.SetWsUrl(move val) }
+fn msg_set_ws_msg(move val: str) -> DesktopMsg { DesktopMsg.SetWsMessage(move val) }
+fn msg_set_oa(move val: str) -> DesktopMsg { DesktopMsg.SetOpenApiSpec(move val) }
+
+fn draw_studio(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let lbl_st = v.style(ui.Style {})
+    v.col("studio_col", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("req_bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("method_btn", s.draft.method.to_str(), DesktopMsg.CycleMethod)
+            v.field("url_field", "Request URL", s.draft.url, ui.FieldSpec {}, msg_set_url)
+            v.button("send_btn", "Send", DesktopMsg.SendRequest)
+        }
+        v.text("hdr_lbl", "Headers", lbl_st)
+        v.field("hdr_field", "Headers", s.headers_text, ui.FieldSpec {}, msg_set_headers)
+        v.text("body_lbl", "Body", lbl_st)
+        v.field("body_field", "Request Body", s.body_text, ui.FieldSpec {}, msg_set_body)
+        v.text("resp_lbl", "Response: ${s.status_line}", lbl_st)
+    }
+}
+
+fn draw_socket_lab(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let lbl_st = v.style(ui.Style {})
+    v.col("ws_col", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("ws_bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("ws_url", "WebSocket URL", s.ws_url_input, ui.FieldSpec {}, msg_set_ws_url)
+            v.button("ws_conn", "Connect", DesktopMsg.ToggleWsConnect)
+        }
+        v.row("ws_send_bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("ws_msg", "Message", s.ws_msg_input, ui.FieldSpec {}, msg_set_ws_msg)
+            v.button("ws_send", "Send Frame", DesktopMsg.SendWsMessage)
+        }
+        v.text("ws_tabs_count", "Active tabs: ${s.ws_lab.tabs.len()}", lbl_st)
+    }
+}
+
+fn draw_openapi(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    v.col("oa_col", ui.Box { gap: 10.0 }) { mut v =>
+        v.field("oa_spec", "OpenAPI 3.x JSON", s.openapi_spec_text, ui.FieldSpec {}, msg_set_oa)
+        v.button("oa_import", "Import OpenAPI JSON", DesktopMsg.RunOpenApiImport)
+    }
+}
+
+fn draw(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    let status_st = v.style(ui.Style {})
+    v.col("root", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("tab_studio", "HTTP Studio", DesktopMsg.SelectTab(.Studio))
+            v.button("tab_ws", "Socket Lab", DesktopMsg.SelectTab(.SocketLab))
+            v.button("tab_oa", "OpenAPI Import", DesktopMsg.SelectTab(.OpenApi))
+        }
+        match s.active_tab {
+            .Studio => draw_studio(s, mut v),
+            .SocketLab => draw_socket_lab(s, mut v),
+            .OpenApi => draw_openapi(s, mut v),
+        }
+        v.text("status_bar", s.status_banner, status_st)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("BloodyHTTP", 1200.0, 780.0, DesktopState.default(), draw, on)
+    }
+}

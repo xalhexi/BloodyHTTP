@@ -1,0 +1,25 @@
+namespace bloodyhttp.ui
+
+test "desktop reducer updates studio, socket lab, and openapi import state" {
+    let s = DesktopState.default()
+    reduce_desktop(mut s, .CycleMethod)
+    assert s.draft.method.to_str() == "POST"
+
+    reduce_desktop(mut s, .SetUrl("http://127.0.0.1:8080/internal"))
+    reduce_desktop(mut s, .SendRequest)
+    assert s.status_banner.starts_with("Blocked:")
+
+    reduce_desktop(mut s, .SetUrl("https://api.example.com/v1/orders"))
+    reduce_desktop(mut s, .SendRequest)
+    assert s.status_banner.starts_with("Request queued:")
+
+    reduce_desktop(mut s, .SelectTab(.SocketLab))
+    assert s.active_tab == .SocketLab
+    reduce_desktop(mut s, .ToggleWsConnect)
+    assert s.ws_lab.tabs.len() == 1u64
+
+    reduce_desktop(mut s, .SelectTab(.OpenApi))
+    reduce_desktop(mut s, .SetOpenApiSpec(r#"{"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{"/ping":{"get":{"summary":"Ping"}}}}"#))
+    reduce_desktop(mut s, .RunOpenApiImport)
+    assert s.status_banner == "Imported 1 requests (0 unsupported)"
+}

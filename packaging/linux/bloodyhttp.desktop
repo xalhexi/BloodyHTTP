@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BloodyHTTP
+Comment=Native Blood API Client, WebSocket Lab, and Network Observatory
+Exec=bloodyhttp-gui
+Icon=bloodyhttp
+Terminal=false
+Categories=Development;Network;
+StartupNotify=true
