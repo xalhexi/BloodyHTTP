@@ -1,0 +1,162 @@
+namespace bloodyhttp.transport
+
+// RFC 9110 redirect semantics: method rewriting, fragment inheritance, and the total timeout.
+
+priv fn spec_for(method: bloodyhttp.core.HttpMethod, url: str, total_ms: u64) -> bloodyhttp.core.RequestSpec {
+    let timeout = bloodyhttp.core.TimeoutSpec.default()
+    timeout.total_ms = total_ms
+    bloodyhttp.core.RequestSpec {
+        id: "r",
+        name: "Redirect",
+        method: method.clone(),
+        url: url.clone(),
+        params: [],
+        headers: [
+            bloodyhttp.core.KeyValue.new("Content-Type", "application/json"),
+            bloodyhttp.core.KeyValue.new("Content-Language", "en"),
+            bloodyhttp.core.KeyValue.new("X-Trace", "abc"),
+        ],
+        auth: .None,
+        body: .Json(r#"{"a":1}"#),
+        timeout,
+    }
+}
+
+// Follows one redirect and returns the second request as the client received it.
+priv fn second_request(
+    status: u16,
+    method: bloodyhttp.core.HttpMethod,
+    url: str,
+    location: str,
+) -> http.ClientRequest needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    let hdr = http.ClientHeaders.new()
+    hdr.set("Location", location)?
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.clear_requests()
+    http.ClientStubCtrl.add_route(http.StubRoute.any(
+        .Exact { path: "/start" },
+        .Ok { status, headers: move hdr, body: [] },
+    ))
+    http.ClientStubCtrl.add_route(http.StubRoute.any(
+        .Exact { path: "/next" },
+        .Ok { status: 200u16, headers: http.ClientHeaders.new(), body: [] },
+    ))
+
+    let src = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move src)
+
+    let resp = execute_http(spec_for(method, url, 60_000u64), bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+    assert resp.status == 200u16
+
+    let recorded = http.ClientStubCtrl.requests()
+    assert recorded.len() == 2u64
+    recorded[1].clone()
+}
+
+priv fn assert_preserved(status: u16, method: bloodyhttp.core.HttpMethod, wire: http.Method) needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    let req = second_request(status, method, "https://api.example.com/start", "/next")?
+    assert req.method == wire
+    assert req.body is .Json { .. }
+    assert req.headers.contains("Content-Type")
+    assert req.headers.contains("Content-Language")
+}
+
+priv fn assert_rewritten_to_get(status: u16, method: bloodyhttp.core.HttpMethod) needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    let req = second_request(status, method, "https://api.example.com/start", "/next")?
+    assert req.method == http.Method.Get
+    assert req.body is .Empty
+    assert !req.headers.contains("Content-Type")
+    assert !req.headers.contains("Content-Language")
+    assert req.headers.contains("X-Trace")
+}
+
+test "redirect method: 301 and 302 keep PUT, PATCH, and DELETE with their content" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        for status in [301u16, 302u16] {
+            assert_preserved(status, .Put, .Put)?
+            assert_preserved(status, .Patch, .Patch)?
+            assert_preserved(status, .Delete, .Delete)?
+        }
+    }
+}
+
+test "redirect method: 307 and 308 never change the method" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        for status in [307u16, 308u16] {
+            assert_preserved(status, .Post, .Post)?
+            assert_preserved(status, .Put, .Put)?
+        }
+    }
+}
+
+test "redirect method: 301 and 302 POST and 303 non-HEAD become GET without content headers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        assert_rewritten_to_get(301u16, .Post)?
+        assert_rewritten_to_get(302u16, .Post)?
+        assert_rewritten_to_get(303u16, .Post)?
+        assert_rewritten_to_get(303u16, .Put)?
+        assert_rewritten_to_get(303u16, .Delete)?
+        let head = second_request(303u16, .Head, "https://api.example.com/start", "/next")?
+        assert head.method == http.Method.Head
+    }
+}
+
+test "redirect fragment: inherited when Location has none, own fragment wins" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let inherited = second_request(302u16, .Get, "https://api.example.com/start#old", "/next")?
+        assert inherited.url == "https://api.example.com/next#old"
+        let own = second_request(302u16, .Get, "https://api.example.com/start#old", "/next#new")?
+        assert own.url == "https://api.example.com/next#new"
+        let none = second_request(302u16, .Get, "https://api.example.com/start", "/next")?
+        assert none.url == "https://api.example.com/next"
+    }
+}
+
+priv layer SlowClient: http.Client needs { http.Client, std.tasks.Tasks } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.tasks.sleep(std.time.millis(60)) ?? ()
+        http.Client.open(req)?
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        http.Client.execute_all(reqs, max_in_flight)
+    }
+}
+
+test "total timeout spans the whole redirect chain" {
+    let hdr = http.ClientHeaders.new()
+    hdr.set("Location", "/start")?
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Get, .Exact { path: "/start" }, 302u16, move hdr, []))
+
+    // Every hop takes at least 60 ms, so a 150 ms budget cannot reach the 5-hop limit.
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(move cfg), SlowClient } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec.get("r", "https://api.example.com/start")
+        spec.timeout.total_ms = 150u64
+        let timed_out = try {
+            let _ = execute_http(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+            false
+        } catch {
+            TransportError.Http(msg) => msg.contains("total timeout"),
+            _ => false,
+        }
+        assert timed_out
+
+        let recorded = http.ClientStubCtrl.requests()
+        assert recorded.len() >= 2u64
+        assert recorded.len() <= 3u64
+        assert recorded[0].timeout.total_ms == 150u64
+        assert recorded[1].timeout.total_ms <= 90u64
+    }
+}

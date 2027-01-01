@@ -188,10 +188,103 @@ priv fn canonical_url(url: str) -> str {
     }
 }
 
-priv fn strip_sensitive_request_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
+/// The `#fragment` of `url`, including the `#`.
+priv fn fragment_of(url: str) -> Option<str> {
+    let raw = std.bytes.of_str(url)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 35u8 {
+            return .Some(url[i..raw.len()].clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// True when every byte of `s` is visible ASCII other than a backslash.
+priv fn is_plain_fragment(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] <= 32u8 || raw[i] >= 127u8 || raw[i] == 92u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// RFC 9110 section 10.2.2: the redirect target keeps the fragment of `location`, or inherits the
+/// fragment of `current_url` when `location` has none. Fragments are never sent on the wire, so a
+/// fragment the client would refuse to parse is dropped instead of failing the request.
+priv fn with_redirect_fragment(resolved: str, current_url: str, location: str) -> str {
+    let fragment = match fragment_of(location.trim()) {
+        .Some(own) => own,
+        .None => fragment_of(current_url) ?? "",
+    }
+    if fragment == "" || !is_plain_fragment(fragment) {
+        return resolved.clone()
+    }
+    "${resolved}${fragment}"
+}
+
+/// RFC 9110 sections 15.4.2 to 15.4.4: 303 turns every method except HEAD into GET, while 301 and
+/// 302 may only turn POST into GET. 307 and 308 never change the method.
+priv fn redirects_to_get(status: u16, method: bloodyhttp.core.HttpMethod) -> bool {
+    if method is .Get || method is .Head {
+        return false
+    }
+    status == 303u16 || ((status == 301u16 || status == 302u16) && method is .Post)
+}
+
+/// Drops headers that describe a body which a rewrite to GET no longer sends (RFC 9110 section 15.4).
+priv fn strip_content_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
+    let names = [
+        "content-type",
+        "content-length",
+        "content-encoding",
+        "content-language",
+        "content-location",
+        "digest",
+        "last-modified",
+        "transfer-encoding",
+        "trailer",
+        "expect",
+    ]
     let out: Vec<bloodyhttp.core.KeyValue> = []
     for h in headers {
-        if !bloodyhttp.security.is_sensitive_header(h.key) {
+        let key = h.key.trim()
+        let describes_body = false
+        for name in names {
+            if key.len() == name.len() && bloodyhttp.core.contains_ascii_ci(key, name) {
+                describes_body = true
+            }
+        }
+        if !describes_body {
+            out.push(bloodyhttp.core.KeyValue {
+                key: h.key.clone(),
+                value: h.value.clone(),
+                enabled: h.enabled,
+            })
+        }
+    }
+    out
+}
+
+/// A redirect that keeps a body or a write method would repeat the request's effect, or disclose
+/// its content, at whatever origin the server names.
+priv fn replays_write(method: bloodyhttp.core.HttpMethod, body: bloodyhttp.core.BodySpec) -> bool {
+    if body is .None {
+        !(method is .Get || method is .Head || method is .Options)
+    } else {
+        true
+    }
+}
+
+priv fn keep_cross_origin_safe_headers(headers: [bloodyhttp.core.KeyValue]) -> Vec<bloodyhttp.core.KeyValue> {
+    let out: Vec<bloodyhttp.core.KeyValue> = []
+    for h in headers {
+        if bloodyhttp.security.is_cross_origin_safe_header(h.key) {
             out.push(bloodyhttp.core.KeyValue {
                 key: h.key.clone(),
                 value: h.value.clone(),
@@ -224,7 +317,18 @@ pub fn execute_http_observed(
         }
 
         let current_full_url = bloodyhttp.core.build_url_with_params(cur_spec.url, cur_spec.params.view_of())
-        let req = build_client_request(cur_spec.clone(), policy)?
+        // `total_ms` bounds the whole redirect chain, so each later hop only gets what is left.
+        // `0` means no total ceiling.
+        let hop_spec = cur_spec.clone()
+        let total_ms = spec.timeout.total_ms
+        if redirect_count > 0u64 && total_ms > 0u64 {
+            let spent_ms = elapsed_us_since(start_ns, std.perf.now_ns()) / 1_000u64
+            if spent_ms >= total_ms {
+                fail .Http("total timeout of ${total_ms} ms exceeded across redirects")
+            }
+            hop_spec.timeout.total_ms = total_ms - spent_ms
+        }
+        let req = build_client_request(hop_spec, policy)?
 
         let opened = try {
             http.Client.open(req)?
@@ -253,7 +357,8 @@ pub fn execute_http_observed(
                     if redirect_count >= MAX_REDIRECTS {
                         fail .SecurityBlocked("exceeded max redirects (${MAX_REDIRECTS})")
                     }
-                    let next_url = resolve_redirect_target(current_full_url, loc)?
+                    let resolved_url = resolve_redirect_target(current_full_url, loc)?
+                    let next_url = with_redirect_fragment(resolved_url, current_full_url, loc)
                     let from_url = canonical_url(current_full_url)
                     match bloodyhttp.security.validate_request_url(next_url, policy) {
                         .Some(reason) => fail .SecurityBlocked("redirect blocked: ${reason}"),
@@ -268,25 +373,36 @@ pub fn execute_http_observed(
                         next_url,
                         policy,
                     )
-                    let next_headers = if strip_creds {
-                        strip_sensitive_request_headers(cur_spec.headers.view_of())
+                    let rewrite_to_get = redirects_to_get(status, cur_spec.method.clone())
+                    if !rewrite_to_get
+                        && !policy.allow_cross_origin_body_replay
+                        && !bloodyhttp.security.is_same_origin(from_url, next_url)
+                        && replays_write(cur_spec.method.clone(), cur_spec.body.clone()) {
+                        fail .SecurityBlocked(
+                            "cross-origin ${status} redirect to ${bloodyhttp.security.extract_authority(next_url)} would replay the request body or write method",
+                        )
+                    }
+                    let kept_headers = if strip_creds {
+                        keep_cross_origin_safe_headers(cur_spec.headers.view_of())
                     } else {
                         cur_spec.headers.clone()
+                    }
+                    let next_headers = if rewrite_to_get {
+                        strip_content_headers(kept_headers.view_of())
+                    } else {
+                        kept_headers
                     }
                     let next_auth = if strip_creds {
                         bloodyhttp.core.AuthSpec.None
                     } else {
                         cur_spec.auth.clone()
                     }
-                    let downgrade_method = (status == 301u16 || status == 302u16 || status == 303u16)
-                        && !(cur_spec.method is .Get)
-                        && !(cur_spec.method is .Head)
-                    let next_method = if downgrade_method {
+                    let next_method = if rewrite_to_get {
                         bloodyhttp.core.HttpMethod.Get
                     } else {
                         cur_spec.method.clone()
                     }
-                    let next_body = if downgrade_method {
+                    let next_body = if rewrite_to_get {
                         bloodyhttp.core.BodySpec.None
                     } else {
                         cur_spec.body.clone()

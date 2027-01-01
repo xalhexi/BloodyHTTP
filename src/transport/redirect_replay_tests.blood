@@ -1,0 +1,133 @@
+namespace bloodyhttp.transport
+
+// Cross-origin redirects must not replay bodies or forward unlisted headers.
+
+priv const BODY: str = r#"{"card":"secret-body"}"#
+
+priv fn write_spec(method: bloodyhttp.core.HttpMethod, body: bloodyhttp.core.BodySpec) -> bloodyhttp.core.RequestSpec {
+    bloodyhttp.core.RequestSpec {
+        id: "r",
+        name: "Replay",
+        method: method.clone(),
+        url: "https://api.example.com/start",
+        params: [],
+        headers: [
+            bloodyhttp.core.KeyValue.new("X-Client-Secret", "app-secret"),
+            bloodyhttp.core.KeyValue.new("X-Trace", "abc"),
+            bloodyhttp.core.KeyValue.new("Accept", "application/json"),
+        ],
+        auth: .Bearer("secret-bearer"),
+        body: body.clone(),
+        timeout: bloodyhttp.core.TimeoutSpec.default(),
+    }
+}
+
+// Routes `/start` to `status` + `location`, then runs `spec` and reports whether policy blocked it.
+priv fn blocked_by_policy(
+    status: u16,
+    location: str,
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+) -> bool needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks } fails { TransportError, http.InvalidHeader } {
+    let hdr = http.ClientHeaders.new()
+    hdr.set("Location", location)?
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.clear_requests()
+    http.ClientStubCtrl.add_route(http.StubRoute.any(
+        .Exact { path: "/start" },
+        .Ok { status, headers: move hdr, body: [] },
+    ))
+    http.ClientStubCtrl.add_route(http.StubRoute.any(
+        .Exact { path: "/next" },
+        .Ok { status: 200u16, headers: http.ClientHeaders.new(), body: [] },
+    ))
+
+    let src = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move src)
+    try {
+        let _ = execute_http(spec, policy, src.token())?
+        false
+    } catch {
+        TransportError.SecurityBlocked(_) => true,
+        err => fail err,
+    }
+}
+
+test "same-origin 301, 302, 307, and 308 keep the method, body, and headers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+        for status in [301u16, 302u16, 307u16, 308u16] {
+            assert !blocked_by_policy(status, "/next", write_spec(.Put, .Json(BODY)), strict)?
+            let recorded = http.ClientStubCtrl.requests()
+            assert recorded.len() == 2u64
+            assert recorded[1].method == http.Method.Put
+            assert recorded[1].body is .Json { .. }
+            assert recorded[1].headers.contains("X-Client-Secret")
+            assert recorded[1].headers.contains("Authorization")
+        }
+    }
+}
+
+test "strict blocks cross-origin body and write replay before anything is sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let targets = [
+            "https://cdn.other.com/next",
+            "https://api.example.com:8443/next",
+            "//cdn.other.com/next",
+        ]
+        for policy in [bloodyhttp.security.SecurityPolicy.strict(), bloodyhttp.security.SecurityPolicy.local_dev()] {
+            for status in [301u16, 302u16, 307u16, 308u16] {
+                for target in targets {
+                    for method in [bloodyhttp.core.HttpMethod.Put, bloodyhttp.core.HttpMethod.Patch, bloodyhttp.core.HttpMethod.Delete] {
+                        assert blocked_by_policy(status, target, write_spec(method.clone(), .Json(BODY)), policy)?
+                        assert http.ClientStubCtrl.request_count() == 1u64
+                    }
+                }
+            }
+        }
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+        // POST keeps its body on 307 and 308.
+        for status in [307u16, 308u16] {
+            assert blocked_by_policy(status, "https://cdn.other.com/next", write_spec(.Post, .Json(BODY)), strict)?
+            assert http.ClientStubCtrl.request_count() == 1u64
+        }
+        // A body-free DELETE is still a write; a GET with a body still discloses it.
+        assert blocked_by_policy(307u16, "https://cdn.other.com/next", write_spec(.Delete, .None), strict)?
+        assert blocked_by_policy(302u16, "https://cdn.other.com/next", write_spec(.Get, .Json(BODY)), strict)?
+    }
+}
+
+test "cross-origin GET forwards only allowlisted headers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+        assert !blocked_by_policy(307u16, "https://cdn.other.com/next", write_spec(.Get, .None), strict)?
+        let recorded = http.ClientStubCtrl.requests()
+        assert recorded.len() == 2u64
+        assert recorded[1].headers.contains("Accept")
+        assert !recorded[1].headers.contains("X-Client-Secret")
+        assert !recorded[1].headers.contains("X-Trace")
+        assert !recorded[1].headers.contains("Authorization")
+    }
+}
+
+test "303, and POST on 301 and 302, become a body-free GET across origins" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        let strict = bloodyhttp.security.SecurityPolicy.strict()
+        let cases = [
+            (303u16, bloodyhttp.core.HttpMethod.Put),
+            (303u16, bloodyhttp.core.HttpMethod.Delete),
+            (303u16, bloodyhttp.core.HttpMethod.Post),
+            (301u16, bloodyhttp.core.HttpMethod.Post),
+            (302u16, bloodyhttp.core.HttpMethod.Post),
+        ]
+        for (status, method) in cases {
+            assert !blocked_by_policy(status, "https://cdn.other.com/next", write_spec(method.clone(), .Json(BODY)), strict)?
+            let recorded = http.ClientStubCtrl.requests()
+            assert recorded.len() == 2u64
+            assert recorded[1].method == http.Method.Get
+            assert recorded[1].body is .Empty
+            assert !recorded[1].headers.contains("X-Client-Secret")
+            assert !recorded[1].headers.contains("Authorization")
+        }
+    }
+}
