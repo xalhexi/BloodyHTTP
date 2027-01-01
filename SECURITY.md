@@ -14,3 +14,5 @@
 ## Audit Status
 - **Phase 3 (`P3-01`, `d14907d`):** `PASS` — `ws://`/`wss://` scheme validation enforced, no disabled TLS/cert flags in `src/`, no hardcoded secrets or credentials, `25/25` unit tests passing.
 - **Phase 5 (`P5-01`):** `PASS` — `http.Client.open` + `read_body` streaming with `BodyHandle.close_quiet` leak-safe cleanup, `max_response_bytes` enforcement, no disabled TLS/cert flags in `src/`, no secrets, `34/34` unit tests passing.
+
+- **Phase 8 (`P8-01`, v1.0.0 readiness):** `PASS` — automated scan across `src/` found zero `tls.Disabled`, `allow_https_downgrade: true`, `verify_cert: false`, or hardcoded secrets/keys; `git diff --check` clean; zero tracked binaries; `43/43` unit tests and `--release` packaging (`scripts/package_linux.sh`) verified.

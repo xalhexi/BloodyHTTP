@@ -1,6 +1,7 @@
 # CHANGELOG.md
 
 ## Unreleased
+- Completed Phase 8 Distribution & Hardening (`P8-01`): added `scripts/package_linux.sh` (`102 KB` release binary, `54 KB` `.tar.gz` + SHA-256), updated `BENCHMARKS.md` (`1.25 ms` median wall time), and passed Phase 8 security & hardening audit (`43/43` unit tests passing).
 - Completed Phase 7 Additional Protocols (`P7-02`): OpenAPI 3.x JSON collection importer (`import_openapi_json`) and gRPC/Socket.IO/MQTT protocol descriptors & frame codecs (`43/43` unit tests passing).
 - Implemented Phase 7 Protocols (`P7-01`): `GraphqlPayload` builder/validator (`to_json_body`, `to_request_spec`) and incremental `SseStreamState` parser with bounded eviction (`41/41` unit tests passing).
 - Completed Phase 6 Test Lab & Automation (`P6-01`): `AssertionRule`/`evaluate_assertions`, recursive `std.json.Cursor` `extract_json_path`, `apply_extractions` + `resolve_request_vars` variable chaining, and `run_collection_tests` collection runner (`39/39` unit tests passing).

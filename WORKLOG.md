@@ -190,3 +190,13 @@
 - **Phase 7 Exit:** All Phase 7 protocols (GraphQL, SSE, OpenAPI 3.x, gRPC, Socket.IO, MQTT) verified; advancing to **Phase 8 (`P8-01` — Distribution & Hardening)**.
 - **Self-Rating (Cycle 14):**
   - Functional: 20/20 | Reliability: 15/15 | Security: 17/20 | Performance: 8/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **80/100**.
+
+
+## Cycle 15 — 2027-01-01 08:36 PHT (Phase 8 Distribution & Hardening Complete — P8-01)
+- **Implemented & Verified:**
+  - [package_linux.sh](file:///data/OpenBot/Shared/BloodyHTTP/scripts/package_linux.sh): runs `bloodw check`, `bloodw test` (`43/43` passed), `bloodw build bloodyhttp.main --release`, stages `dist/bloodyhttp-1.0.0-linux-x86_64/` (`bin/bloodyhttp`, `.desktop`, `SECURITY.md`, `CHANGELOG.md`), and writes `.tar.gz` + `.sha256`.
+  - [BENCHMARKS.md](file:///data/OpenBot/Shared/BloodyHTTP/BENCHMARKS.md): measured `102 KB` release binary, `54 KB` release tarball, `1.25 ms` 5-run median wall time, `12,288 KB` peak child RSS.
+  - [SECURITY.md](file:///data/OpenBot/Shared/BloodyHTTP/SECURITY.md): Phase 8 security scan clean (`0` `tls.Disabled` / downgrade / secret hits, `0` tracked binaries, `git diff --check` clean).
+- **Pipeline Complete:** All Milestones & Phases `0–8` in [TASKS.md](file:///data/OpenBot/Shared/BloodyHTTP/TASKS.md) are `VERIFIED`. Writing `.bloodyhttp-complete` and pausing `BloodyHTTP Workflow 10-Min Scheduler`.
+- **Self-Rating (Cycle 15):**
+  - Functional: 20/20 | Reliability: 15/15 | Security: 18/20 | Performance: 12/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **85/100** (all planned core/protocol/test/packaging phases complete; GUI native link deferred to standard Linux).

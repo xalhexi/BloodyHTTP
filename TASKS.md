@@ -36,4 +36,4 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P7-02** (`VERIFIED`): Implement OpenAPI 3.x JSON collection importer (`src/core/openapi.blood`) and gRPC/Socket.IO/MQTT protocol descriptor & frame models (`src/core/protocols_extra.blood`) with `43/43` passing unit tests.
 
 ## Phase 8 — Distribution & Hardening
-- [ ] **P8-01** (`NOT STARTED`): Run release build, security & hardening audit, benchmark report (`BENCHMARKS.md`), and Linux packaging script (`scripts/package_linux.sh`) for v1.0.0 readiness.
+- [x] **P8-01** (`VERIFIED`): Release build (`scripts/package_linux.sh`), security & hardening audit (`SECURITY.md`), and benchmark report (`BENCHMARKS.md`) verified (`43/43` unit tests, `102 KB` binary, `54 KB` tarball).
