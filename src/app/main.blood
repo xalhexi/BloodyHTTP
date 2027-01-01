@@ -451,7 +451,7 @@ priv fn cli_run_openapi(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup } {
         let args = std.os.args()
         let code = try {
             if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {

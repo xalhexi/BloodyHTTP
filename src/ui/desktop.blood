@@ -1621,7 +1621,7 @@ priv fn ws_worker_loop(
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, ui.WindowHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, ui.WindowHost } {
         let data_dir = resolve_state_dir()
         let state = DesktopState.with_data_dir(data_dir)
         state.load_persisted()

@@ -289,3 +289,14 @@
   - Made `ExecutionPlan` secret-safe (`substitute_non_secret_vars` masks `secret: true` vars as `__SECRET_<name>__`; headers/auth recorded by names/kinds only; secret resolution occurs only inside `ExecutionBroker.execute` after `Permit`; errors and history URLs redact secret values).
   - Expanded `check_architecture.sh` and `broker_tests.blood` to forbid frontend principal spoofing (`run_observed_for_principal`, `ExecutionPrincipal.*`).
   - Upgraded `compute_plan_fingerprint` to `std.crypto.sha256` over normalized plan/header/auth/secret/body/policy attributes, explicitly documenting that `std.crypto` is unaudited in Blood `v0.0.29` and approval grants remain unimplemented.
+
+
+## 2027-01-01 — Native-Host TLS (`tls.awslc`) Wiring & Gate Script (`feat/native-tls-awslc`)
+- **Wired `tls.awslc`:** Updated `src/app/package.blood`, `src/ui/package.blood`, `package.lock` (`+ tls.awslc 0.1.0 (e81cbcb1b714)`), `src/app/main.blood`, and `src/ui/desktop.blood` to provide `tls.awslc.Sys, tls.awslc.Live` instead of `tls.Unaudited`.
+- **Added native-host verification gate:** Created `scripts/verify_native_tls_and_desktop.sh` for Zorin OS 18 to test controlled trusted-CA HTTPS, `--local-dev` loopback without TLS verification bypass, rejection of self-signed/hostname-mismatched/expired certs, and `bloodyhttp.ui.main` build + packaging.
+- **Container verification (`feat/native-tls-awslc`):**
+  - `./scripts/bloodw check`: `ok: check`
+  - `./scripts/check_architecture.sh`: `ok: frontend adapters route HTTP execution through bloodyhttp.engine (ExecutionBroker)`
+  - `./scripts/test_bloodw.sh`: `ok: all bloodw resolution and version-validation tests passed`
+  - `BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodw test bloodyhttp.core bloodyhttp.security bloodyhttp.persistence bloodyhttp.transport bloodyhttp.engine bloodyhttp`: `90/90` non-app tests passed, `8` `bloodyhttp` (`src/app/`) tests `refused` by container FFI check (`/data/.local/clang-env/lib/clang/18/include/__stdarg___gnuc_va_list.h` outside `tls.awslc` package root).
+  - `./scripts/bloodw build bloodyhttp.main --release` and `./scripts/bloodw build bloodyhttp.ui.main --release`: **BLOCKED** in this container by the same `/data/.local/clang-env` external-package FFI include restriction (`tls_shim.c` and `wayland_stubs.c`). Native-host verification on Zorin OS 18 remains pending.
