@@ -34,16 +34,22 @@ pub fn encode_grpc_frame(compressed: bool, payload: [u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes a gRPC length-prefixed frame, returning `(compressed, payload)` if valid and complete.
-pub fn decode_grpc_frame(frame: [u8]) -> Option<(bool, Vec<u8>)> {
+/// Decodes a gRPC length-prefixed frame with strict compressed-flag (`0|1`) and `max_frame_bytes` checks.
+pub fn decode_grpc_frame_checked(frame: [u8], max_frame_bytes: u64) -> Option<(bool, Vec<u8>)> {
     if frame.len() < 5u64 {
         return .None
     }
-    let compressed = frame[0] != 0u8
+    if frame[0] > 1u8 {
+        return .None
+    }
+    let compressed = frame[0] == 1u8
     let msg_len = (frame[1].to_u64() << 24u64)
         | (frame[2].to_u64() << 16u64)
         | (frame[3].to_u64() << 8u64)
         | frame[4].to_u64()
+    if msg_len > max_frame_bytes {
+        return .None
+    }
     if frame.len() < 5u64 + msg_len {
         return .None
     }
@@ -54,6 +60,11 @@ pub fn decode_grpc_frame(frame: [u8]) -> Option<(bool, Vec<u8>)> {
         i += 1u64
     }
     .Some((compressed, payload))
+}
+
+/// Decodes a gRPC length-prefixed frame (capped at 16 MiB), returning `(compressed, payload)` if valid and complete.
+pub fn decode_grpc_frame(frame: [u8]) -> Option<(bool, Vec<u8>)> {
+    decode_grpc_frame_checked(frame, 16_777_216u64)
 }
 
 @derive(Copy)
@@ -120,10 +131,10 @@ pub fn encode_socketio_packet(pkt: SocketIoPacket) -> str {
     (out.to_str() ?? "").clone()
 }
 
-/// Decodes an Engine.IO `'4'` + Socket.IO packet string.
-pub fn decode_socketio_packet(raw: str) -> Option<SocketIoPacket> {
+/// Decodes an Engine.IO `'4'` + Socket.IO packet string with `max_bytes` size limit.
+pub fn decode_socketio_packet_checked(raw: str, max_bytes: u64) -> Option<SocketIoPacket> {
     let b = std.bytes.of_str(raw)
-    if b.len() < 2u64 || b[0] != 52u8 {
+    if b.len() > max_bytes || b.len() < 2u64 || b[0] != 52u8 {
         return .None
     }
     let kind = match socketio_kind_from_byte(b[1]) {
@@ -163,6 +174,11 @@ pub fn decode_socketio_packet(raw: str) -> Option<SocketIoPacket> {
     }
     let data_json = (data_buf.to_str() ?? "").clone()
     .Some(SocketIoPacket { kind, nsp, id, data_json })
+}
+
+/// Decodes an Engine.IO `'4'` + Socket.IO packet string (capped at 1 MiB).
+pub fn decode_socketio_packet(raw: str) -> Option<SocketIoPacket> {
+    decode_socketio_packet_checked(raw, 1_048_576u64)
 }
 
 @derive(Copy)
@@ -237,14 +253,20 @@ pub fn encode_mqtt_publish(
     out
 }
 
-/// Decodes an MQTT fixed header, returning `(summary, header_byte_count)`.
+/// Decodes an MQTT fixed header per MQTT 3.1.1/5.0 (rejecting reserved types 0/15, QoS 3, and malformed varints).
 pub fn decode_mqtt_header(raw: [u8]) -> Option<(MqttPacketSummary, u64)> {
     if raw.len() < 2u64 {
         return .None
     }
     let b0 = raw[0]
     let packet_type = (b0 >> 4u8) & 15u8
+    if packet_type == 0u8 || packet_type == 15u8 {
+        return .None
+    }
     let qos_bits = (b0 >> 1u8) & 3u8
+    if qos_bits == 3u8 {
+        return .None
+    }
     let qos: MqttQos = if qos_bits == 1u8 {
         .AtLeastOnce
     } else if qos_bits == 2u8 {
@@ -267,4 +289,54 @@ pub fn decode_mqtt_header(raw: [u8]) -> Option<(MqttPacketSummary, u64)> {
         multiplier = multiplier * 128u64
     }
     .None
+}
+
+/// Decodes a complete MQTT PUBLISH packet (type 3), enforcing `max_payload_bytes`.
+pub fn decode_mqtt_publish_checked(
+    raw: [u8],
+    max_payload_bytes: u64,
+) -> Option<(str, Vec<u8>, MqttQos, bool, Option<u16>)> {
+    let (hdr, hdr_len) = match decode_mqtt_header(raw) {
+        .Some(h) => h,
+        .None => return .None,
+    }
+    if hdr.packet_type != 3u8 || hdr.remaining_len < 2u64 {
+        return .None
+    }
+    if raw.len() < hdr_len + hdr.remaining_len {
+        return .None
+    }
+    let pos = hdr_len
+    let topic_len = (raw[pos].to_u64() << 8u64) | raw[pos + 1u64].to_u64()
+    pos += 2u64
+    let pid_bytes: u64 = if hdr.qos.to_u8() > 0u8 { 2u64 } else { 0u64 }
+    if 2u64 + topic_len + pid_bytes > hdr.remaining_len {
+        return .None
+    }
+    let topic_buf = std.bytes.Bytes.new()
+    let ti: u64 = 0u64
+    while ti < topic_len {
+        topic_buf.push_byte(raw[pos + ti])
+        ti += 1u64
+    }
+    let topic = (topic_buf.to_str() ?? "").clone()
+    pos += topic_len
+    let packet_id: Option<u16> = if pid_bytes == 2u64 {
+        let pid = ((raw[pos].to_u16() << 8u16) | raw[pos + 1u64].to_u16())
+        pos += 2u64
+        .Some(pid)
+    } else {
+        .None
+    }
+    let payload_len = (hdr_len + hdr.remaining_len) - pos
+    if payload_len > max_payload_bytes {
+        return .None
+    }
+    let payload: Vec<u8> = []
+    let pi: u64 = 0u64
+    while pi < payload_len {
+        payload.push(raw[pos + pi])
+        pi += 1u64
+    }
+    .Some((topic, payload, hdr.qos, hdr.retain, packet_id))
 }

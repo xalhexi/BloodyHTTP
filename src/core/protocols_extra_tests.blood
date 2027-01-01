@@ -74,3 +74,31 @@ test "grpc, socketio, and mqtt protocol codecs roundtrip cleanly" {
     }
     assert mqtt_ok
 }
+
+test "protocols reject malformed, truncated, and oversized frames" {
+    // gRPC: invalid compressed flag (2), truncated length, oversized frame
+    assert decode_grpc_frame([2u8, 0u8, 0u8, 0u8, 1u8, 65u8]) is .None
+    assert decode_grpc_frame([0u8, 0u8, 0u8, 0u8, 5u8, 65u8, 66u8]) is .None
+    assert decode_grpc_frame_checked([0u8, 0u8, 0u8, 0u8, 5u8, 65u8, 66u8, 67u8, 68u8, 69u8], 4u64) is .None
+
+    // Socket.IO: non-EngineIO-4 prefix, bad kind digit, oversized packet
+    assert decode_socketio_packet("30") is .None
+    assert decode_socketio_packet("49") is .None
+    assert decode_socketio_packet_checked(r#"42["ping"]"#, 5u64) is .None
+
+    // MQTT: reserved type 0/15, QoS=3, overlong varint, truncated publish, full publish decode
+    assert decode_mqtt_header([0x00u8, 0x00u8]) is .None
+    assert decode_mqtt_header([0xF0u8, 0x00u8]) is .None
+    assert decode_mqtt_header([0x36u8, 0x00u8]) is .None // QoS 3 (0b11)
+    assert decode_mqtt_header([0x30u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8]) is .None
+
+    let pub_pkt = encode_mqtt_publish("a/b", std.bytes.of_str("hi"), .AtLeastOnce, false, 42u16)
+    let pub_ok = match decode_mqtt_publish_checked(pub_pkt.view_of(), 64u64) {
+        .Some((topic, payload, qos, retain, pid)) => {
+            topic == "a/b" && payload.len() == 2u64 && qos.to_u8() == 1u8 && !retain && pid == .Some(42u16)
+        }
+        .None => false,
+    }
+    assert pub_ok
+    assert decode_mqtt_publish_checked(pub_pkt.view_of(), 1u64) is .None
+}
