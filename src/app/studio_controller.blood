@@ -8,6 +8,8 @@ pub struct StudioSession {
     pub vars: Vec<bloodyhttp.core.VariableEntry>,
     pub policy: bloodyhttp.security.SecurityPolicy,
     pub inspector: Option<bloodyhttp.core.ResponseInspector>,
+    pub last_timing: Option<bloodyhttp.core.TimingBreakdown>,
+    pub observatory: bloodyhttp.core.ObservatoryLog,
     pub last_error: Option<str>,
     pub in_flight: bool,
 }
@@ -23,6 +25,8 @@ pub fn StudioSession.new(
         vars: [],
         policy,
         inspector: .None,
+        last_timing: .None,
+        observatory: bloodyhttp.core.ObservatoryLog.new(256u64),
         last_error: .None,
         in_flight: false,
     }
@@ -47,7 +51,10 @@ pub fn StudioSession.send(
     sess.last_error = .None
 
     let spec = sess.draft.to_request_spec()
-    let outcome = run_headless_and_record(
+    let req_id = spec.id.clone()
+    let method_str = spec.method.to_str()
+    let resolved_url = bloodyhttp.core.substitute_vars(spec.url, sess.vars.view_of())
+    let outcome = run_headless_observed_and_record(
         move spec,
         sess.vars.view_of(),
         sess.policy,
@@ -58,8 +65,18 @@ pub fn StudioSession.send(
     sess.in_flight = false
 
     match outcome {
-        .Completed { event, summary } => {
+        .Completed { event, summary, timing } => {
+            let status = summary.status
             sess.inspector = .Some(bloodyhttp.core.ResponseInspector.from_summary(summary))
+            sess.last_timing = .Some(timing.clone())
+            sess.observatory.record(bloodyhttp.core.ObservatorySample {
+                id: req_id,
+                method: method_str,
+                url: resolved_url,
+                status,
+                timing,
+                timestamp_ns,
+            })
             event
         }
         .Cancelled(ev) => {

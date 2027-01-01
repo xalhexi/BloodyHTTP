@@ -40,6 +40,9 @@ test "studio session sends request, populates inspector, and records redacted hi
             _ => false,
         }
         assert insp_ok
+        assert sess.last_timing is .Some(_)
+        assert sess.observatory.len() == 1u64
+        assert sess.observatory.samples[0].status == 201u16
 
         let recent = store.list_recent(5u64)?
         assert recent.len() == 1u64

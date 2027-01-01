@@ -88,12 +88,26 @@ priv fn build_client_request(
         .with_max_response_bytes(policy.max_response_bytes)
 }
 
-/// Executes an HTTP/HTTPS `RequestSpec` with cancellation and security policy enforcement.
-pub fn execute_http(
+pub struct ObservedHttpResponse {
+    pub summary: bloodyhttp.core.ResponseSummary,
+    pub timing: bloodyhttp.core.TimingBreakdown,
+}
+
+priv fn elapsed_us_since(start_ns: u64, end_ns: u64) -> u64 {
+    if end_ns >= start_ns {
+        (end_ns - start_ns) / 1_000u64
+    } else {
+        0u64
+    }
+}
+
+/// Executes an HTTP/HTTPS `RequestSpec` via `http.Client.open` + `read_body`
+/// so TTFB (open/headers) and transfer (body read) phases are measured separately.
+pub fn execute_http_observed(
     spec: bloodyhttp.core.RequestSpec,
     policy: bloodyhttp.security.SecurityPolicy,
     cancel: std.tasks.CancelToken,
-) -> bloodyhttp.core.ResponseSummary needs { http.Client, std.tasks.Tasks } fails { TransportError } {
+) -> ObservedHttpResponse needs { http.Client, std.tasks.Tasks } fails { TransportError } {
     if cancel.is_cancelled() {
         fail .Cancelled
     }
@@ -101,8 +115,8 @@ pub fn execute_http(
     let req = build_client_request(spec, policy)?
     let start_ns = std.perf.now_ns()
 
-    let resp = try {
-        http.Client.execute(req)?
+    let opened = try {
+        http.Client.open(req)?
     } catch {
         e => {
             if cancel.is_cancelled() {
@@ -112,31 +126,90 @@ pub fn execute_http(
         }
     }
 
+    let open_ns = std.perf.now_ns()
+    let (status, headers, body_handle) = http.OpenedResponse.into_parts(move opened)
+
     if cancel.is_cancelled() {
+        http.BodyHandle.close_quiet(move body_handle)
         fail .Cancelled
     }
 
-    let end_ns = std.perf.now_ns()
-    let elapsed_ns = if end_ns >= start_ns { end_ns - start_ns } else { 0u64 }
-    let elapsed_ms = elapsed_ns / 1_000_000u64
-
-    let body_bytes = resp.bytes()
     let body_vec: Vec<u8> = []
-    for b in body_bytes {
-        body_vec.push(b)
+    let chunk_count = 0u64
+    let read_done = false
+    while !read_done {
+        if cancel.is_cancelled() {
+            http.BodyHandle.close_quiet(move body_handle)
+            fail .Cancelled
+        }
+        let remaining = if policy.max_response_bytes > body_vec.len() {
+            policy.max_response_bytes - body_vec.len()
+        } else {
+            0u64
+        }
+        let read_budget = if remaining == 0u64 { 1u64 } else { remaining }
+        let chunk = try {
+            http.Client.read_body(mut body_handle, read_budget)?
+        } catch {
+            e => {
+                http.BodyHandle.close_quiet(move body_handle)
+                if cancel.is_cancelled() {
+                    fail .Cancelled
+                }
+                fail .Http(e.describe())
+            }
+        }
+        if chunk.data.len() > 0u64 {
+            if body_vec.len() + chunk.data.len() > policy.max_response_bytes {
+                http.BodyHandle.close_quiet(move body_handle)
+                fail .Http("response body exceeded max_response_bytes")
+            }
+            for b in chunk.data {
+                body_vec.push(b)
+            }
+            chunk_count += 1u64
+        }
+        read_done = chunk.done
     }
 
+    http.BodyHandle.close_quiet(move body_handle)
+    let end_ns = std.perf.now_ns()
+
+    let ttfb_us = elapsed_us_since(start_ns, open_ns)
+    let transfer_us = elapsed_us_since(open_ns, end_ns)
+    let total_us = elapsed_us_since(start_ns, end_ns)
+    let elapsed_ms = total_us / 1_000u64
+
     let resp_headers: Vec<bloodyhttp.core.KeyValue> = []
-    for entry in resp.headers.entries() {
+    for entry in headers.entries() {
         let hdr_val = entry.value.view_of().to_str() ?? ""
         resp_headers.push(bloodyhttp.core.KeyValue.new(entry.name.clone(), hdr_val))
     }
 
-    bloodyhttp.core.ResponseSummary {
-        status: resp.status,
+    let bytes_received = body_vec.len()
+    let summary = bloodyhttp.core.ResponseSummary {
+        status,
         headers: resp_headers,
-        bytes_received: body_vec.len(),
+        bytes_received,
         body: body_vec,
         elapsed_ms,
     }
+    let timing = bloodyhttp.core.TimingBreakdown.from_http_phases(
+        ttfb_us,
+        transfer_us,
+        total_us,
+        bytes_received,
+        chunk_count,
+    )
+    ObservedHttpResponse { summary, timing }
+}
+
+/// Executes an HTTP/HTTPS `RequestSpec` with cancellation and security policy enforcement.
+pub fn execute_http(
+    spec: bloodyhttp.core.RequestSpec,
+    policy: bloodyhttp.security.SecurityPolicy,
+    cancel: std.tasks.CancelToken,
+) -> bloodyhttp.core.ResponseSummary needs { http.Client, std.tasks.Tasks } fails { TransportError } {
+    let observed = execute_http_observed(spec, policy, cancel)?
+    observed.summary
 }

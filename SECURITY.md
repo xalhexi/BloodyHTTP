@@ -13,3 +13,4 @@
 
 ## Audit Status
 - **Phase 3 (`P3-01`, `d14907d`):** `PASS` — `ws://`/`wss://` scheme validation enforced, no disabled TLS/cert flags in `src/`, no hardcoded secrets or credentials, `25/25` unit tests passing.
+- **Phase 5 (`P5-01`):** `PASS` — `http.Client.open` + `read_body` streaming with `BodyHandle.close_quiet` leak-safe cleanup, `max_response_bytes` enforcement, no disabled TLS/cert flags in `src/`, no secrets, `34/34` unit tests passing.

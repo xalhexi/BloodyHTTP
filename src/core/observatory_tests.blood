@@ -1,0 +1,61 @@
+namespace bloodyhttp.core
+
+test "timing breakdown marks unexposed dns tcp tls hooks unavailable and measures ttfb transfer" {
+    let tb = TimingBreakdown.from_http_phases(12_500u64, 2_500u64, 15_000u64, 5_000u64, 2u64)
+    assert !tb.dns.available
+    assert !tb.tcp.available
+    assert !tb.tls.available
+    assert tb.dns.unavailable_reason == "not exposed by http.Client v0.0.29"
+    assert tb.ttfb.available
+    assert tb.ttfb.duration_us == 12_500u64
+    assert tb.ttfb.duration_ms() == 12u64
+    assert tb.transfer.available
+    assert tb.transfer.duration_us == 2_500u64
+    assert tb.total.duration_ms() == 15u64
+    assert tb.measured_phase_count() == 2u64
+    assert tb.unavailable_count() == 3u64
+    assert tb.throughput_bps() == 2_000_000u64
+}
+
+test "timing breakdown throughput handles zero transfer duration safely" {
+    let tb = TimingBreakdown.from_http_phases(1_000u64, 0u64, 1_000u64, 128u64, 1u64)
+    assert tb.throughput_bps() == 0u64
+    assert TimingPhaseKind.Ttfb.label() == "TTFB (Headers)"
+}
+
+test "observatory log bounds samples and computes aggregates" {
+    let log = ObservatoryLog.new(2u64)
+    log.record(ObservatorySample {
+        id: "s1",
+        method: "GET",
+        url: "https://api.example.com/a",
+        status: 200u16,
+        timing: TimingBreakdown.from_http_phases(10_000u64, 2_000u64, 12_000u64, 100u64, 1u64),
+        timestamp_ns: 100i64,
+    })
+    log.record(ObservatorySample {
+        id: "s2",
+        method: "POST",
+        url: "https://api.example.com/b",
+        status: 502u16,
+        timing: TimingBreakdown.from_http_phases(30_000u64, 10_000u64, 40_000u64, 200u64, 2u64),
+        timestamp_ns: 200i64,
+    })
+    log.record(ObservatorySample {
+        id: "s3",
+        method: "GET",
+        url: "https://api.example.com/c",
+        status: 200u16,
+        timing: TimingBreakdown.from_http_phases(50_000u64, 10_000u64, 60_000u64, 300u64, 3u64),
+        timestamp_ns: 300i64,
+    })
+
+    assert log.len() == 2u64
+    assert log.dropped_count == 1u64
+    assert log.samples[0].id == "s2"
+    assert log.samples[1].id == "s3"
+    assert log.avg_ttfb_us() == 40_000u64
+    assert log.avg_total_us() == 50_000u64
+    assert log.max_total_us() == 60_000u64
+    assert log.count_status_min(500u16) == 1u64
+}

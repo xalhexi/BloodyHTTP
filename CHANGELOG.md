@@ -1,6 +1,7 @@
 # CHANGELOG.md
 
 ## Unreleased
+- Completed Phase 5 Network Observatory (`P5-01`): `TimingBreakdown` & bounded `ObservatoryLog` models, `execute_http_observed` TTFB/Transfer phase measurement (with explicit unavailable markers for unexposed `http.Client` DNS/TCP/TLS hooks), and `StudioSession` observatory integration (`34/34` unit tests passing).
 - Completed Phase 4 Workspace & Collections (`P4-01`): cURL/Postman importers, `WorkspaceManager` TOML collection/environment persistence, and SQLite history search/filter (`30/30` unit tests passing).
 - Completed Phase 3 Socket Lab (`P3-01`): `WsLabManager` multi-tab `ws://`/`wss://` session manager, bounded message timeline, ping/pong RTT tracking, and direction/query filtering (`25/25` unit tests passing).
 - Completed Phase 2 HTTP Studio (`P2-02`): `StudioSession` controller wiring draft builder, variable substitution, redacted SQLite history, and `ResponseInspector` (`21/21` unit tests passing), plus `pkg/ui` typecheck proof (`prototypes/ui_proof`).

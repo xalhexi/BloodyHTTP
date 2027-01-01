@@ -60,3 +60,26 @@ test "bounded ws log evicts oldest entries at capacity" {
     assert log.entries[1].seq == 3u64
     assert log.entries[1].payload == "msg3"
 }
+
+test "execute_http_observed measures ttfb/transfer and marks unexposed hooks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/obs", 200u16, r#"{"ok":true,"phase":"observatory"}"#)
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+
+        let spec = bloodyhttp.core.RequestSpec.get("req-obs", "https://api.example.com/obs")
+        let observed = execute_http_observed(spec, bloodyhttp.security.SecurityPolicy.strict(), src.token())?
+
+        assert observed.summary.status == 200u16
+        assert observed.summary.bytes_received == 33u64
+        assert observed.timing.bytes_received == 33u64
+        assert observed.timing.chunk_count >= 1u64
+        assert observed.timing.ttfb.available
+        assert observed.timing.transfer.available
+        assert observed.timing.total.available
+        assert !observed.timing.dns.available
+        assert !observed.timing.tcp.available
+        assert !observed.timing.tls.available
+    }
+}

@@ -131,3 +131,19 @@
 - **Phase 4 Exit:** All Phase 4 Workspace & Collections criteria verified; advancing to **Phase 5 (`P5-01` — Network Observatory)**.
 - **Self-Rating (Cycle 10):**
   - Functional: 18/20 | Reliability: 14/15 | Security: 15/20 | Performance: 5/15 | UI/UX: 0/15 | Architecture: 9/10 | Docs: 5/5 → **66/100** (Phase 4 complete; Phase 5 Network Observatory next).
+
+
+## Cycle 11 — 2027-01-01 08:01 PHT (Phase 5 Network Observatory Complete — P5-01)
+- **Implemented:**
+  - [observatory.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/observatory.blood): `TimingPhaseKind`, `PhaseTiming` (`measured`, `unavailable`, `duration_ms`), `TimingBreakdown` (`from_http_phases`, `phases`, `measured_phase_count`, `unavailable_count`, `throughput_bps`), `ObservatorySample`, and bounded `ObservatoryLog` (`new`, `record`, `len`, `avg_ttfb_us`, `avg_total_us`, `max_total_us`, `count_status_min`).
+  - [http_driver.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/transport/http_driver.blood): `ObservedHttpResponse` and `execute_http_observed` via `http.Client.open` + `OpenedResponse.into_parts` + `http.Client.read_body` + `BodyHandle.close_quiet` (separately timing TTFB and Transfer; explicitly marking unexposed `http.Client` `v0.0.29` DNS/TCP/TLS hooks unavailable).
+  - [main.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/main.blood) & [studio_controller.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/studio_controller.blood): `ObservedOutcome`, `run_headless_observed`, `run_headless_observed_and_record`, and `StudioSession.last_timing` + `StudioSession.observatory`.
+  - [observatory_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/core/observatory_tests.blood), [transport_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/transport/transport_tests.blood), and [studio_controller_tests.blood](file:///data/OpenBot/Shared/BloodyHTTP/src/app/studio_controller_tests.blood): 4 new/updated tests verifying timing breakdowns, unavailable hooks, bounded eviction, and `StudioSession` observatory recording.
+- **Verified:**
+  - `./scripts/bloodw check` → `ok: check`
+  - `./scripts/bloodw test` → `ok listed=0 picked=34 executed=14 passed=34 failed=0 skipped=0 refused=0 cached=20`
+  - `./scripts/bloodw build bloodyhttp.main` → `ok: built bloodyhttp.main -> bloodyhttp`
+- **Security & QA Audit:** `PASS` — clean `git diff --check`, leak-safe `BodyHandle.close_quiet` cleanup, `max_response_bytes` enforcement, no disabled TLS/cert flags or secrets, `34/34` unit tests passing.
+- **Phase 5 Exit:** Network Observatory models and measurable phase collector verified; advancing to **Phase 6 (`P6-01` — Test Lab & Automation)**.
+- **Self-Rating (Cycle 11):**
+  - Functional: 19/20 | Reliability: 15/15 | Security: 16/20 | Performance: 8/15 | UI/UX: 5/15 | Architecture: 10/10 | Docs: 5/5 → **78/100**.

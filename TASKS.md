@@ -26,4 +26,7 @@ Statuses: `NOT STARTED` | `IN PROGRESS` | `VERIFIED` | `BLOCKED` | `DEFERRED`
 - [x] **P4-01** (`VERIFIED`): Implement cURL/Postman import parser (`src/core/importers.blood`), workspace collection/environment manager (`src/persistence/workspace_mgr.blood`), and SQLite history search/filter (`src/persistence/store.blood`) with `30/30` passing unit tests.
 
 ## Phase 5 — Network Observatory
-- [ ] **P5-01** (`NOT STARTED`): Implement Network Observatory timing breakdown models and measurable phase collector (DNS/TCP/TLS/TTFB/transfer where exposed, explicitly marking unavailable hooks) with unit tests.
+- [x] **P5-01** (`VERIFIED`): Implement Network Observatory timing breakdown models (`src/core/observatory.blood`), `execute_http_observed` phase collector (`src/transport/http_driver.blood`), and `StudioSession` observatory integration (`34/34` passing unit tests).
+
+## Phase 6 — Test Lab & Automation
+- [ ] **P6-01** (`NOT STARTED`): Implement Test Lab assertion engine, variable extraction/chaining, and collection runner with unit tests.

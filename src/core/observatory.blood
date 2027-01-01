@@ -1,0 +1,215 @@
+namespace bloodyhttp.core
+
+/// Network request lifecycle phase tracked by the Observatory.
+@derive(Copy)
+pub enum TimingPhaseKind {
+    DnsLookup,
+    TcpConnect,
+    TlsHandshake,
+    Ttfb,
+    Transfer,
+    Total,
+}
+
+pub fn TimingPhaseKind.label(kind: TimingPhaseKind) -> str {
+    match kind {
+        .DnsLookup => "DNS Lookup",
+        .TcpConnect => "TCP Connect",
+        .TlsHandshake => "TLS Handshake",
+        .Ttfb => "TTFB (Headers)",
+        .Transfer => "Content Transfer",
+        .Total => "Total",
+    }
+}
+
+/// Timing measurement for a single phase, explicitly distinguishing
+/// engine-measured durations from unavailable transport hooks.
+pub struct PhaseTiming {
+    pub kind: TimingPhaseKind,
+    pub available: bool,
+    pub duration_us: u64,
+    pub unavailable_reason: str,
+}
+
+pub fn PhaseTiming.measured(kind: TimingPhaseKind, duration_us: u64) -> PhaseTiming {
+    PhaseTiming {
+        kind,
+        available: true,
+        duration_us,
+        unavailable_reason: "",
+    }
+}
+
+pub fn PhaseTiming.unavailable(kind: TimingPhaseKind, reason: str) -> PhaseTiming {
+    PhaseTiming {
+        kind,
+        available: false,
+        duration_us: 0u64,
+        unavailable_reason: reason.clone(),
+    }
+}
+
+pub fn PhaseTiming.duration_ms(p: PhaseTiming) -> u64 {
+    p.duration_us / 1_000u64
+}
+
+/// Complete per-request timing breakdown for the Network Observatory.
+pub struct TimingBreakdown {
+    pub dns: PhaseTiming,
+    pub tcp: PhaseTiming,
+    pub tls: PhaseTiming,
+    pub ttfb: PhaseTiming,
+    pub transfer: PhaseTiming,
+    pub total: PhaseTiming,
+    pub bytes_received: u64,
+    pub chunk_count: u64,
+}
+
+/// Constructs a `TimingBreakdown` from `http.Client.open` + `read_body` measurements.
+/// DNS, TCP, and TLS sub-phases are explicitly marked unavailable because
+/// Blood `v0.0.29` `http.Client` does not expose internal socket/TLS hooks.
+pub fn TimingBreakdown.from_http_phases(
+    ttfb_us: u64,
+    transfer_us: u64,
+    total_us: u64,
+    bytes_received: u64,
+    chunk_count: u64,
+) -> TimingBreakdown {
+    let hook_note = "not exposed by http.Client v0.0.29"
+    TimingBreakdown {
+        dns: PhaseTiming.unavailable(.DnsLookup, hook_note),
+        tcp: PhaseTiming.unavailable(.TcpConnect, hook_note),
+        tls: PhaseTiming.unavailable(.TlsHandshake, hook_note),
+        ttfb: PhaseTiming.measured(.Ttfb, ttfb_us),
+        transfer: PhaseTiming.measured(.Transfer, transfer_us),
+        total: PhaseTiming.measured(.Total, total_us),
+        bytes_received,
+        chunk_count,
+    }
+}
+
+/// Returns the 5 waterfall sub-phases in execution order (DNS -> TCP -> TLS -> TTFB -> Transfer).
+pub fn TimingBreakdown.phases(b: TimingBreakdown) -> Vec<PhaseTiming> {
+    [
+        b.dns.clone(),
+        b.tcp.clone(),
+        b.tls.clone(),
+        b.ttfb.clone(),
+        b.transfer.clone(),
+    ]
+}
+
+pub fn TimingBreakdown.measured_phase_count(b: TimingBreakdown) -> u64 {
+    let count = 0u64
+    for p in b.phases() {
+        if p.available {
+            count += 1u64
+        }
+    }
+    count
+}
+
+pub fn TimingBreakdown.unavailable_count(b: TimingBreakdown) -> u64 {
+    let count = 0u64
+    for p in b.phases() {
+        if !p.available {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Computes transfer throughput in bytes per second (0 if transfer duration is 0 us).
+pub fn TimingBreakdown.throughput_bps(b: TimingBreakdown) -> u64 {
+    if !b.transfer.available || b.transfer.duration_us == 0u64 {
+        0u64
+    } else {
+        (b.bytes_received * 1_000_000u64) / b.transfer.duration_us
+    }
+}
+
+/// Single recorded request sample in the Network Observatory timeline.
+pub struct ObservatorySample {
+    pub id: str,
+    pub method: str,
+    pub url: str,
+    pub status: u16,
+    pub timing: TimingBreakdown,
+    pub timestamp_ns: i64,
+}
+
+/// Bounded ring-style log of `ObservatorySample`s with aggregate metrics.
+pub struct ObservatoryLog {
+    pub max_samples: u64,
+    pub samples: Vec<ObservatorySample>,
+    pub dropped_count: u64,
+}
+
+pub fn ObservatoryLog.new(max_samples: u64) -> ObservatoryLog {
+    let cap = if max_samples == 0u64 { 1u64 } else { max_samples }
+    ObservatoryLog {
+        max_samples: cap,
+        samples: [],
+        dropped_count: 0u64,
+    }
+}
+
+pub fn ObservatoryLog.record(mut log: ObservatoryLog, move sample: ObservatorySample) {
+    if log.samples.len() >= log.max_samples {
+        try {
+            let _ = log.samples.remove(0u64)?
+        } catch {
+            std.NotFound { .. } => {}
+        }
+        log.dropped_count += 1u64
+    }
+    log.samples.push(sample)
+}
+
+pub fn ObservatoryLog.len(log: ObservatoryLog) -> u64 {
+    log.samples.len()
+}
+
+pub fn ObservatoryLog.avg_ttfb_us(log: ObservatoryLog) -> u64 {
+    let n = log.samples.len()
+    if n == 0u64 {
+        return 0u64
+    }
+    let sum = 0u64
+    for s in log.samples {
+        sum += s.timing.ttfb.duration_us
+    }
+    sum / n
+}
+
+pub fn ObservatoryLog.avg_total_us(log: ObservatoryLog) -> u64 {
+    let n = log.samples.len()
+    if n == 0u64 {
+        return 0u64
+    }
+    let sum = 0u64
+    for s in log.samples {
+        sum += s.timing.total.duration_us
+    }
+    sum / n
+}
+
+pub fn ObservatoryLog.max_total_us(log: ObservatoryLog) -> u64 {
+    let best = 0u64
+    for s in log.samples {
+        if s.timing.total.duration_us > best {
+            best = s.timing.total.duration_us
+        }
+    }
+    best
+}
+
+pub fn ObservatoryLog.count_status_min(log: ObservatoryLog, min_status: u16) -> u64 {
+    let count = 0u64
+    for s in log.samples {
+        if s.status >= min_status {
+            count += 1u64
+        }
+    }
+    count
+}

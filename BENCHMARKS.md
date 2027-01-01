@@ -22,3 +22,6 @@ Measured via `scripts/bench_m0.sh` on headless Linux x86-64 container:
 | `target/persist_proof` | 1.1 MB | 21.22 ms | 6,656 KB (6.5 MB) | `pkg/bsqlite` + `pkg/toml` standalone |
 
 *Note: These are headless CLI prototype baselines, not desktop GUI idle PSS (which will be measured once the `pkg/ui` shell is built in Phase 2).*
+
+## Phase 5 Instrumentation Note (`P5-01`, 2027-01-01)
+- `execute_http_observed` (`src/transport/http_driver.blood`) records microsecond-resolution `TTFB`, `Transfer`, and `Total` phase timings via `std.perf.now_ns()` around `http.Client.open` and `http.Client.read_body`, and computes transfer throughput (`bytes/sec`). No new `--release` binary benchmark run was executed in `P5-01`.
